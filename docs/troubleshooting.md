@@ -1,5 +1,8 @@
 # Troubleshooting
 
+This document covers the containerized `pictl` path. Native WSL/VM setup is a
+separate task and is not part of this repository yet.
+
 ## First checks
 
 ```bash
@@ -24,7 +27,7 @@ podman info
 
 If the ranges are missing, add them with `usermod --add-subuids ... --add-subgids ...` (the exact command depends on the distribution) and start a new login session.
 
-On WSL, rootless Podman also needs cgroup v2. Verify with:
+Rootless Podman also needs cgroup v2. Verify with:
 
 ```bash
 stat -fc %T /sys/fs/cgroup
@@ -166,7 +169,7 @@ Common causes:
 
 - Podman is not usable by the user (see above).
 - The path to `pictl` moved after installation. Re-run `./bin/pictl service install`.
-- The service was installed without `XDG_RUNTIME_DIR` / a user systemd instance (common in minimal WSL setups). Enable systemd in WSL first.
+- The service was installed without `XDG_RUNTIME_DIR` / a usable user systemd instance.
 - The image is missing and the initial pull failed. Run `./bin/pictl pull` manually; systemd's start timeout is 600 seconds.
 - The unit hit its start limit after repeated failures. Fix the cause, then run `systemctl --user reset-failed pictl` before starting it again.
 
@@ -175,35 +178,6 @@ A user service starts at login and stops at logout unless lingering is enabled:
 ```bash
 loginctl enable-linger "$USER"
 ```
-
-## WSL: `systemctl --user` does not work
-
-Enable systemd in `/etc/wsl.conf`:
-
-```ini
-[boot]
-systemd=true
-```
-
-Then from Windows:
-
-```powershell
-wsl --shutdown
-```
-
-Reopen WSL. For simple TUI use, systemd is not required at all.
-
-## WSL: the Windows browser cannot reach the Web UI
-
-Start the server bound to loopback and use `http://localhost:8787` from Windows. WSL2 normally forwards localhost. If it does not:
-
-```bash
-# inside WSL
-hostname -I
-pi-web-ui --cwd ~/Agentic/PWU --host 0.0.0.0 --no-browser
-```
-
-Then use the WSL IP from Windows. Binding `0.0.0.0` exposes the UI to the WSL network; set a password in `/setup` first.
 
 ## `pi-web-ui` exits immediately in the container
 
@@ -222,26 +196,6 @@ podman run --rm -it \
   -v "$HOME/Agentic/PWU:$HOME/Agentic/PWU:z" \
   -v pictl-data:/data \
   localhost/pi-agent:latest pi-web-ui --help
-```
-
-## Native `pi-web-ui` install fails on `node-pty`
-
-`node-pty` is a native module. On the host it needs Python 3, `make`, and a C++ compiler:
-
-- Debian/Ubuntu: `sudo apt install build-essential python3`
-- openSUSE: `sudo zypper install gcc gcc-c++ make python3`
-- Fedora: `sudo dnf install gcc gcc-c++ make python3`
-
-Then rebuild:
-
-```bash
-npm rebuild -g --prefix "$HOME/.local" pi-web-ui
-```
-
-If npm 12 blocks install scripts, use the allowlist from pi-web-ui's README:
-
-```bash
-npm install -g --prefix "$HOME/.local" --allow-scripts=node-pty,@google/genai,protobufjs pi-web-ui@latest
 ```
 
 ## Python version in the image

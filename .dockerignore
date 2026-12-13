@@ -7,7 +7,6 @@ bin
 docs
 examples
 systemd
-bootstrap.sh
 setup.sh
 *.md
 *.tar

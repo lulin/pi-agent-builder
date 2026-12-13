@@ -26,8 +26,6 @@ OPT_NO_PULL=0
 OPT_SERVICE=0
 OPT_YES=0
 OPT_MIGRATE=0
-OPT_NATIVE=0
-OPT_ENV=""
 
 say() { printf '%s\n' "$*" >&2; }
 die() { say "$PROGRAM: $*"; exit 1; }
@@ -49,8 +47,6 @@ Options:
   --service             Install and start the systemd user unit
   --yes, -y             Non-interactive; pull a missing image
   --migrate             Migrate legacy config defaults from older setups
-  --native              Native WSL/VM setup via bootstrap.sh; no Podman
-  --env KIND            Override native detection: auto | native | wsl | vm
   --bin-dir DIR         Install directory (default ~/.local/bin)
   --ref REF             Git ref for curl installs (default main)
   --repo OWNER/REPO     GitHub repo for curl installs
@@ -82,12 +78,6 @@ while [ "$#" -gt 0 ]; do
     --service) OPT_SERVICE=1; shift ;;
     --yes|-y) OPT_YES=1; shift ;;
     --migrate) OPT_MIGRATE=1; shift ;;
-    --native) OPT_NATIVE=1; shift ;;
-    --env)
-      [ "$#" -ge 2 ] || die "--env needs a value (auto|native|wsl|vm)"
-      OPT_ENV="$2"
-      shift 2
-      ;;
     --bin-dir)
       [ "$#" -ge 2 ] || die "--bin-dir needs a value"
       BIN_DIR="$2"
@@ -199,18 +189,6 @@ if [ -n "$SCRIPT_DIR" ] && [ -f "$SCRIPT_DIR/bin/pictl" ]; then
   if [ -f "$SCRIPT_DIR/Dockerfile" ] && [ -f "$SCRIPT_DIR/docker/entrypoint.sh" ]; then
     LOCAL_REPO="$SCRIPT_DIR"
   fi
-fi
-
-if [ "$OPT_NATIVE" = 1 ] || [ -n "$OPT_ENV" ]; then
-  if [ -n "$SCRIPT_DIR" ] && [ -f "$SCRIPT_DIR/bootstrap.sh" ]; then
-    if [ -n "$OPT_ENV" ]; then
-      say "Native mode: delegating to bootstrap.sh --env $OPT_ENV"
-      exec bash "$SCRIPT_DIR/bootstrap.sh" --env "$OPT_ENV"
-    fi
-    say "Native mode: delegating to bootstrap.sh --native"
-    exec bash "$SCRIPT_DIR/bootstrap.sh" --native
-  fi
-  die "native mode is handled by bootstrap.sh; clone the repository and run ./bootstrap.sh --native"
 fi
 
 say "Installing pictl ..."
@@ -395,7 +373,7 @@ say "Expected image: $IMAGE"
 
 if ! command -v podman >/dev/null 2>&1; then
   say "podman not found; pictl is installed but cannot run containers yet."
-  say "Install Podman (or run ./bootstrap.sh --with-podman), then rerun setup.sh."
+  say "Install Podman with your distribution, then rerun setup.sh."
   exit 1
 fi
 

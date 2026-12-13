@@ -115,13 +115,9 @@ Manual equivalent:
 starts it at every desktop login. The container data lives in the Podman volume
 `pictl-data`; the workspace defaults to `~/Agentic/PWU`.
 
-If Podman is not installed yet:
-
-```bash
-./bootstrap.sh --with-podman
-```
-
-The setup script needs Podman; it does not install it for you.
+If Podman is not installed yet, install it with your distribution (for
+example `sudo zypper install podman`). `setup.sh` needs Podman; it does not
+install it for you.
 
 ### 2. Or build locally first
 
@@ -133,51 +129,11 @@ The setup script needs Podman; it does not install it for you.
 The wrapper still works with a locally built image; `pictl pull` is skipped
 because `PI_IMAGE` points at `localhost/pi-agent:latest`.
 
-### 3. Host / WSL without the container
+### 3. Native WSL / VM
 
-`bootstrap.sh` is for Linux hosts and WSL, where Pi runs directly:
-
-```bash
-./bootstrap.sh              # optional: --with-web-ui
-cd ~/Agentic                # Pi has no global cwd setting; this is the convention
-pi
-```
-
-`bootstrap.sh` detects WSL and VM guests and stays native: no Podman, no
-`pictl`. You can force it explicitly:
-
-```bash
-./bootstrap.sh --native
-./bootstrap.sh --env wsl
-./bootstrap.sh --env vm
-./bootstrap.sh --env native
-```
-
-`--env` accepts `auto`, `native`, `wsl`, or `vm`. Detection uses
-`WSL_DISTRO_NAME`, `/proc/version`, `systemd-detect-virt`, and DMI data; if it
-guesses wrong, use `--env`.
-
-`./setup.sh --native` (or `--env wsl|vm`) delegates to the local
-`bootstrap.sh` when run from a clone.
-
-`pictl init` creates `~/Agentic`, the default TUI workspace, and the web
-workspace `~/Agentic/PWU`.
-
-Optional browser UI on the host:
-
-```bash
-pi-web-ui --cwd ~/Agentic/PWU --no-browser
-# http://127.0.0.1:8787
-```
-
-On WSL, enable systemd in `/etc/wsl.conf` before using background services:
-
-```ini
-[boot]
-systemd=true
-```
-
-Then run `wsl --shutdown` from Windows and reopen WSL.
+Native WSL and VM setup is intentionally **out of scope for this repository**.
+`pictl` and `setup.sh` only manage the container path. A separate native
+bootstrap for the personal WSL/VM environment will be a later task.
 
 ## The `pictl` launcher
 
@@ -217,7 +173,7 @@ Environment variables override `config.env` for one invocation:
 PI_IMAGE=localhost/pi-agent:latest PI_WEB_PORT=9000 ./bin/pictl start
 ```
 
-`bootstrap.sh` symlinks `pictl` to `~/.local/bin/pictl`. The examples use
+`setup.sh` installs `pictl` to `~/.local/bin/pictl`. The examples use
 `./bin/pictl` so they also work in a fresh clone.
 
 ### Updating the image and service
@@ -383,11 +339,11 @@ project path.
 ## Porting `pictl` to another machine
 
 `pictl` is a single Bash script. For an image pulled from ACR you do **not** need
-the Dockerfile, `bootstrap.sh`, the entrypoint, or the systemd template.
+the Dockerfile, the entrypoint, or the systemd template.
 
 ### Minimum runtime requirements
 
-- Linux or WSL2
+- Linux
 - Bash
 - Podman >= 4.3
 - `curl` (used for readiness checks)
@@ -401,7 +357,6 @@ the Dockerfile, `bootstrap.sh`, the entrypoint, or the systemd template.
 | Automated setup from a clone | `setup.sh` + `bin/pictl` (or the whole repository) |
 | Run an already-installed ACR image, TUI, and service | `bin/pictl` only |
 | Build the image locally | the whole repository (`Dockerfile`, `docker/entrypoint.sh`, `bin/pictl`) |
-| Set up Podman on a new Linux/WSL host | `bootstrap.sh` |
 | Read examples/docs | `examples/`, `docs/` (optional) |
 
 A single-file install:
@@ -739,7 +694,6 @@ pi-agent-builder/
 ├── docker/entrypoint.sh      # default entry point: pi-web-ui
 ├── setup.sh                  # install pictl and connect it to an image
 ├── bin/pictl                 # container and service launcher
-├── bootstrap.sh              # Linux host / WSL setup
 ├── systemd/pictl.service.in  # user unit installed by `pictl service install`
 ├── docs/acr.md               # Aliyun ACR walkthrough
 ├── docs/troubleshooting.md
