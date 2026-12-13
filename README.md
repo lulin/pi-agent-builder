@@ -232,8 +232,8 @@ container is running. Use `-- --continue` or `/resume` inside Pi to restore a
 conversation.
 
 `pictl shell` and `pictl exec` are different: they enter the running web UI
-container at `/workspace`, not your host shell's current directory. Use
-`pictl tui` when you want the current project.
+container at its `PI_WORKSPACE` path (default `~/Agentic/PWU`), not your host
+shell's current directory. Use `pictl tui` when you want the current project.
 
 ### Pi sessions and `--rm`
 
@@ -245,8 +245,8 @@ Pi stores sessions under the agent directory, grouped by working directory:
 
 For `pictl tui ~/Agentic/project-a`, the container cwd is
 `/home/you/Agentic/project-a`, so `/resume` and `--continue` only see that
-project's sessions. The web UI uses `/workspace`, so its sessions are grouped
-separately.
+project's sessions. The web UI uses its `PI_WORKSPACE` path, so its sessions
+are grouped separately.
 
 `--rm` removes only the container. The session files live in the
 `pictl-data` volume, so the next `pictl tui` can resume them even though the
@@ -426,7 +426,7 @@ Each rootless Podman user has their own image store, so every user who runs
 | What | Default | Where it lives |
 |---|---|---|
 | Pi general workspace | `~/Agentic` | Host directory; run `cd ~/Agentic` for a host Pi session |
-| pi-web-ui workspace | `~/Agentic/PWU` | Host bind mount at `/workspace` |
+| pi-web-ui workspace | `~/Agentic/PWU` | Host bind mount at the same absolute path |
 | TUI workspace | selected `pictl tui` directory | Same absolute path inside the container |
 | Pi agent dir (config + sessions) | Podman volume `pictl-data` | `/data/pi-agent` (`PI_CODING_AGENT_DIR`) |
 | pi-web-ui state | `pictl-data` | `/data/pi-web` |

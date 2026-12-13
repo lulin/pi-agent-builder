@@ -211,7 +211,7 @@ Then use the WSL IP from Windows. Binding `0.0.0.0` exposes the UI to the WSL ne
 ./bin/pictl logs
 ```
 
-Look for missing `node-pty`, a `/data` permission error, or a bad port. The container entry point runs `pi-web-ui --no-browser --host ... --port ... --cwd /workspace --data-dir /data/pi-web`. You can run it manually:
+Look for missing `node-pty`, a `/data` permission error, or a bad port. The container entry point runs `pi-web-ui --no-browser --host ... --port ... --cwd <PI_WORKSPACE> --data-dir /data/pi-web`. You can run it manually:
 
 ```bash
 podman run --rm -it \
@@ -219,7 +219,7 @@ podman run --rm -it \
   --network=host \
   --env PI_WEB_HOST=127.0.0.1 \
   --env PI_WEB_PORT=8787 \
-  -v "$HOME/Agentic/PWU:/workspace:z" \
+  -v "$HOME/Agentic/PWU:$HOME/Agentic/PWU:z" \
   -v pictl-data:/data \
   localhost/pi-agent:latest pi-web-ui --help
 ```

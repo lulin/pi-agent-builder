@@ -158,11 +158,16 @@ data_mount() {
   fi
 }
 
-workspace_mount() {
+workspace_path() {
   local dir
   dir="$(normalize_path "$PI_WORKSPACE")"
+  case "$dir" in
+    *:*) die "PI_WORKSPACE containing ':' is not supported: $dir" ;;
+    /|/bin|/sbin|/lib|/lib64|/usr|/usr/*|/etc|/etc/*|/var|/var/*|/data|/data/*|/workspace|/workspace/*|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*|/run|/run/*)
+      die "refusing to use a container system path as PI_WORKSPACE: $dir" ;;
+  esac
   mkdir -p "$dir"
-  printf '%s:/workspace%s' "$dir" "$(selinux_suffix)"
+  printf '%s' "$dir"
 }
 
 container_exists() {
@@ -296,9 +301,11 @@ build_base_args() {
 }
 
 build_common_args() {
-  build_base_args /workspace
+  local ws
+  ws="$(workspace_path)"
+  build_base_args "$ws"
   COMMON_ARGS=("${BASE_ARGS[@]}")
-  COMMON_ARGS+=(--volume "$(workspace_mount)")
+  COMMON_ARGS+=(--volume "${ws}:${ws}$(selinux_suffix)")
 }
 
 access_hint() {
