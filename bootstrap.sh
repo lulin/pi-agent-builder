@@ -458,6 +458,8 @@ ensure_pi
 ensure_web_ui
 ensure_podman
 
+run mkdir -p "$HOME/Agentic" "$HOME/Agentic/PWU"
+
 add_path_block "$HOME/.bashrc"
 add_path_block "$HOME/.profile"
 if [ -f "$HOME/.zshrc" ] || command -v zsh >/dev/null 2>&1; then
@@ -493,7 +495,7 @@ say ""
 info "Next steps"
 say "  Open a new shell (or source ~/.bashrc) to pick up the PATH changes."
 say "  Host / WSL:  cd /path/to/project && pi"
-say "               pi-web-ui --cwd ~/pi-workspace --no-browser   (if installed)"
+say "               pi-web-ui --cwd ~/Agentic/PWU --no-browser   (if installed)"
 say "  Linux desktop container:"
 say "     cd $repo_dir"
 say "     ./bin/pictl init"

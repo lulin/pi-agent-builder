@@ -112,7 +112,7 @@ Manual equivalent:
 
 `pictl service install` creates the systemd **user** unit `pictl.service` and
 starts it at every desktop login. The container data lives in the Podman volume
-`pictl-data`; the workspace defaults to `~/pi-workspace`.
+`pictl-data`; the workspace defaults to `~/Agentic/PWU`.
 
 If Podman is not installed yet:
 
@@ -138,14 +138,16 @@ because `PI_IMAGE` points at `localhost/pi-agent:latest`.
 
 ```bash
 ./bootstrap.sh              # optional: --with-web-ui
-cd /path/to/project
+cd ~/Agentic                # Pi has no global cwd setting; this is the convention
 pi
 ```
+
+`pictl init` creates `~/Agentic` and the web workspace `~/Agentic/PWU`.
 
 Optional browser UI on the host:
 
 ```bash
-pi-web-ui --cwd ~/pi-workspace --no-browser
+pi-web-ui --cwd ~/Agentic/PWU --no-browser
 # http://127.0.0.1:8787
 ```
 
@@ -165,7 +167,7 @@ your host user to UID/GID 1000, handles SELinux labels, and supervises the
 `pi-web-ui` process.
 
 ```text
-pictl init                 create ~/.config/pictl/ and ~/pi-workspace
+pictl init                 create ~/.config/pictl/ and ~/Agentic/PWU
 pictl link                 symlink this script to ~/.local/bin/pictl
 pictl config               show the effective configuration
 pictl build [--push]       build the image locally
@@ -204,16 +206,71 @@ Start a disposable `pi` session in any project directory, using the same
 persistent credentials as the web UI:
 
 ```bash
-cd ~/src/some-project
+cd ~/Agentic/some-project
 /path/to/pi-agent-builder/bin/pictl tui
 
 # explicit directory and Pi arguments
-/path/to/pi-agent-builder/bin/pictl tui ~/src/other -- --model anthropic/claude-sonnet-4-5
+/path/to/pi-agent-builder/bin/pictl tui ~/Agentic/other -- --model anthropic/claude-sonnet-4-5
+
+# resume the most recent session for this project
+/path/to/pi-agent-builder/bin/pictl tui ~/Agentic/other -- --continue
 ```
 
-This runs `podman run --rm -it` with only that directory mounted at
-`/workspace`, plus the `pictl-data` volume at `/data`. Nothing is left behind
-when `pi` exits. It can run while the web UI container is running.
+`pictl tui` mounts the selected directory at the **same absolute path** inside
+the container and uses that path as the working directory. Pi therefore sees a
+unique cwd per project, and its native per-project session grouping works:
+
+```text
+/data/pi-agent/sessions/--home-you-Agentic-project-a--/
+/data/pi-agent/sessions/--home-you-Agentic-project-b--/
+```
+
+The container itself is disposable (`--rm`); the `pictl-data` volume at `/data`
+keeps Pi config, credentials, and sessions. It can run while the web UI
+container is running. Use `-- --continue` or `/resume` inside Pi to restore a
+conversation.
+
+`pictl shell` and `pictl exec` are different: they enter the running web UI
+container at `/workspace`, not your host shell's current directory. Use
+`pictl tui` when you want the current project.
+
+### Pi sessions and `--rm`
+
+Pi stores sessions under the agent directory, grouped by working directory:
+
+```text
+/data/pi-agent/sessions/--<encoded-cwd>--/<timestamp>_<session-id>.jsonl
+```
+
+For `pictl tui ~/Agentic/project-a`, the container cwd is
+`/home/you/Agentic/project-a`, so `/resume` and `--continue` only see that
+project's sessions. The web UI uses `/workspace`, so its sessions are grouped
+separately.
+
+`--rm` removes only the container. The session files live in the
+`pictl-data` volume, so the next `pictl tui` can resume them even though the
+container was deleted. Merely removing `--rm` does **not** make `pictl tui`
+reuse the previous container: it creates a new container each time. Use
+`pi --continue` or `/resume` for conversation recovery.
+
+If you want session files inside the project instead of the volume, use Pi's
+`sessionDir` setting rather than a custom `.pi-agent` directory:
+
+`project-a/.pi/settings.json`:
+
+```json
+{ "sessionDir": ".pi/sessions" }
+```
+
+```gitignore
+# project-a/.gitignore
+.pi/sessions/
+```
+
+This keeps global auth/settings in `/data/pi-agent` and puts only the project's
+session transcripts under `project-a/.pi/sessions`. A separate
+`PI_CODING_AGENT_DIR=.pi-agent` would also move global credentials and settings
+into every project, which is usually not what you want.
 
 ### Background service at login
 
@@ -315,7 +372,7 @@ The script and image contain no personal state. On a new machine:
 | Configuration | `~/.config/pictl/config.env` | Copy or run `pictl init` again |
 | Secrets | `~/.config/pictl/container.env` | Copy carefully, or recreate |
 | Pi/container data | Podman volume `pictl-data` | `pictl backup` / `restore`, or start fresh |
-| Workspace | `~/pi-workspace` | Normal file copy/backup |
+| Workspace | `~/Agentic/PWU` | Normal file copy/backup |
 
 Each rootless Podman user has their own image store, so every user who runs
 `pictl` pulls their own copy of the image.
@@ -324,12 +381,19 @@ Each rootless Podman user has their own image store, so every user who runs
 
 | What | Default | Where it lives |
 |---|---|---|
-| Workspace | `~/pi-workspace` | Host bind mount at `/workspace` |
-| Container data | Podman volume `pictl-data` | Mounted at `/data` |
-| Pi config | `pictl-data` | `/data/pi-agent` (`PI_CODING_AGENT_DIR`) |
+| Pi general workspace | `~/Agentic` | Host directory; run `cd ~/Agentic` for a host Pi session |
+| pi-web-ui workspace | `~/Agentic/PWU` | Host bind mount at `/workspace` |
+| TUI workspace | selected `pictl tui` directory | Same absolute path inside the container |
+| Pi agent dir (config + sessions) | Podman volume `pictl-data` | `/data/pi-agent` (`PI_CODING_AGENT_DIR`) |
 | pi-web-ui state | `pictl-data` | `/data/pi-web` |
-| Container `HOME` | `pictl-data` | `/data/home` (git/npm/ssh config persists) |
+| Container `HOME` | `pictl-data` | `/data/home` (git/npm/ssh config and user tools persist) |
 | Secrets | `~/.config/pictl/container.env` | Passed with `--env-file`, mode 0600 |
+
+Inspect the volume's host path:
+
+```bash
+podman volume inspect pictl-data --format '{{.Mountpoint}}'
+```
 
 Replace the data volume with a host directory:
 
@@ -337,11 +401,9 @@ Replace the data volume with a host directory:
 PI_DATA_DIR=$HOME/pi-data
 ```
 
-Use a named volume for the workspace instead of a bind mount:
-
-```bash
-PI_WORKSPACE_VOLUME=pi-workspace
-```
+The workspace is deliberately a normal host path, so file managers and host
+tools can access it directly. Only the Pi agent directory, pi-web-ui state, and
+container home use a Podman volume.
 
 Archive the data volume:
 
@@ -358,18 +420,19 @@ survive container recreation.
 ### SELinux
 
 When SELinux is enforcing (`/sys/fs/selinux/enforce` is `1`), `pictl` appends
-`:Z` to bind mounts automatically. Use a dedicated workspace, not your entire
-home directory.
+`:z` to bind mounts automatically. The lowercase `z` is a **shared** label, so
+the web container and TUI containers can mount the same host path. Use `Z` only
+when the path is private to one container.
 
 ```bash
 PI_SELINUX=0 ./bin/pictl start        # disable relabeling for testing
-PI_SELINUX_MODE=z ./bin/pictl start   # shared label for several containers
+PI_SELINUX_MODE=Z ./bin/pictl start   # private label for one container
 ```
 
 Named volumes do not need relabeling. If a bind mount still fails, inspect:
 
 ```bash
-ls -ldZ ~/pi-workspace
+ls -ldZ ~/Agentic/PWU
 podman logs pi-web-ui
 ```
 
@@ -458,6 +521,63 @@ These arguments do **not** change where the ACR build downloads from; ACR uses
 the upstream apt/npm/PyPI registries. They only configure the running container.
 `pictl build` also accepts `PIP_INDEX_URL` as a legacy alias for
 `UV_INDEX_URL`.
+
+## Installing tools without root
+
+The runtime user `pi` has no `sudo`, and `/usr/local` is owned by root and
+managed by the image. Install extra tools as the user; they persist in the
+`pictl-data` volume under `/data/home`:
+
+| Tool | Command | Persisted location |
+|---|---|---|
+| npm | `npm install -g ...` | `/data/home/.local` (`NPM_CONFIG_PREFIX`) |
+| pip | `pip install ...` | `/data/home/.local` (`PIP_USER=1`) |
+| uv | `uv tool install ...` | `/data/home/.local` |
+| Go | `go install ...` | `/data/home/.local/bin` (`GOBIN`) |
+| Rust | `cargo install ...` | `/data/home/.cargo` |
+| rustup | `rustup ...` | `/data/home/.rustup` |
+
+`/data/home/.local/bin`, `.cargo/bin`, `.local/go/bin`, and `go/bin` are on
+`PATH`. These installs survive container recreation because `/data/home` lives
+in the `pictl-data` volume.
+
+Do not mount a volume over `/usr/local`. It contains Node, Python, `uv`, Pi,
+`pi-web-ui`, and their modules; a volume would hide the image versions or keep
+stale copies after an image update. For system packages, add them to a
+downstream image instead.
+
+## API keys
+
+The default is `~/.config/pictl/container.env` (mode 0600), passed with
+`--env-file`. It is outside the image and Git, and only your rootless Podman
+user can read it. The keys are still visible to processes in the container and
+in the container's environment; treat that as a trusted boundary.
+
+For stronger separation, Podman secrets are a reasonable next step:
+
+```bash
+podman secret create pictl-env ~/.config/pictl/container.env
+```
+
+A secret can be mounted at `/run/secrets/pictl-env` and loaded by the
+entrypoint before starting Pi. That keeps keys out of `podman inspect` env, but
+it requires entrypoint wiring and the secret is not encrypted at rest by
+default. For most single-user workstations, the 0600 env file is the simpler
+balance; use secrets or an encrypted store if the host is shared.
+
+## Container reuse and `--rm`
+
+Image layers are read-only; a running container gets a writable layer through
+overlayfs. Creating a container does not copy the image, and `--rm` discards
+only the container's writable layer. Disk writes happen for actual changes,
+logs, and runtime state.
+
+`pictl tui` keeps `--rm` because it starts a fresh, disposable container each
+time. Removing `--rm` alone would leave stopped containers behind but would not
+reuse them. Reusing a container saves its writable layer (for example files
+written to `/tmp` or other non-volume paths), but that layer is not a good
+place for persistent tools. Use the persistent `/data/home` user installs above,
+or rebuild a downstream image for system packages.
 
 ## Security notes
 

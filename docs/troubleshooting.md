@@ -37,11 +37,11 @@ If the container fails with `catatonit: executable file not found`, install it (
 
 ## SELinux: `Permission denied` on a bind mount
 
-The wrapper adds `:Z` automatically when SELinux is enforcing. If a mount still fails:
+The wrapper adds `:z` automatically when SELinux is enforcing. If a mount still fails:
 
 ```bash
 getenforce
-ls -ldZ ~/pi-workspace
+ls -ldZ ~/Agentic/PWU
 podman logs pi-web-ui
 ausearch -m avc -ts recent 2>/dev/null | tail
 ```
@@ -50,7 +50,7 @@ Try a dedicated workspace path (not `$HOME`), then:
 
 ```bash
 ./bin/pictl stop
-PI_WORKSPACE=$HOME/pi-workspace ./bin/pictl start
+PI_WORKSPACE=$HOME/Agentic/PWU ./bin/pictl start
 ```
 
 Controls:
@@ -58,10 +58,10 @@ Controls:
 ```bash
 PI_SELINUX=1 ./bin/pictl start        # force relabeling
 PI_SELINUX=0 ./bin/pictl start        # disable for a test
-PI_SELINUX_MODE=z ./bin/pictl start   # shared label
+PI_SELINUX_MODE=Z ./bin/pictl start   # private label
 ```
 
-Named volumes do not need relabeling. Do not use `:Z` on `~/.ssh` or other system directories: it changes their SELinux label and can break host tools.
+Named volumes do not need relabeling. Do not use `:z` or `:Z` on `~/.ssh` or other system directories: either changes the SELinux label and can break host tools.
 
 ## `/data` is not writable / permission errors
 
@@ -83,7 +83,7 @@ podman volume rm pictl-data
 For a bind-mounted data directory, check ownership inside the container:
 
 ```bash
-podman run --rm -v "$HOME/pi-data:/data:Z" --userns=keep-id:uid=1000,gid=1000 \
+podman run --rm -v "$HOME/pi-data:/data:z" --userns=keep-id:uid=1000,gid=1000 \
   localhost/pi-agent:latest id
 ```
 
@@ -200,7 +200,7 @@ Start the server bound to loopback and use `http://localhost:8787` from Windows.
 ```bash
 # inside WSL
 hostname -I
-pi-web-ui --cwd ~/pi-workspace --host 0.0.0.0 --no-browser
+pi-web-ui --cwd ~/Agentic/PWU --host 0.0.0.0 --no-browser
 ```
 
 Then use the WSL IP from Windows. Binding `0.0.0.0` exposes the UI to the WSL network; set a password in `/setup` first.
@@ -219,7 +219,7 @@ podman run --rm -it \
   --network=host \
   --env PI_WEB_HOST=127.0.0.1 \
   --env PI_WEB_PORT=8787 \
-  -v "$HOME/pi-workspace:/workspace:Z" \
+  -v "$HOME/Agentic/PWU:/workspace:z" \
   -v pictl-data:/data \
   localhost/pi-agent:latest pi-web-ui --help
 ```
@@ -281,7 +281,7 @@ Use ACR as described in [acr.md](acr.md). If even ACR is slow, build locally onc
 ./bin/pictl service uninstall
 podman rm -f pi-web-ui
 podman volume rm pictl-data      # deletes Pi credentials and UI state
-rm -rf ~/pi-workspace             # deletes the workspace
+rm -rf ~/Agentic/PWU             # deletes the workspace
 ```
 
 The workspace is a normal directory; remove it only if you do not need its files.

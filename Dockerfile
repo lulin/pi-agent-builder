@@ -163,8 +163,9 @@ RUN set -eux; \
 COPY docker/entrypoint.sh /usr/local/bin/pi-entrypoint
 RUN chmod 0755 /usr/local/bin/pi-entrypoint
 
-# HOME lives on the persistent /data volume so git/npm/ssh configuration and
-# Pi credentials survive container recreation.
+# HOME lives on the persistent /data volume so git/npm/ssh configuration,
+# Pi credentials, and user-level tool installs survive container recreation.
+# NPM/PIP/Go/Cargo/uv are configured to install under /data/home, not /usr/local.
 ENV HOME=/data/home \
     PI_CODING_AGENT_DIR=/data/pi-agent \
     PI_WEB_DATA_DIR=/data/pi-web \
@@ -176,7 +177,15 @@ ENV HOME=/data/home \
     PYTHONDONTWRITEBYTECODE=1 \
     UV_LINK_MODE=copy \
     UV_PYTHON_PREFERENCE=system \
-    PATH=/data/home/.local/bin:/data/home/.cargo/bin:/data/home/.local/go/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
+    UV_TOOL_DIR=/data/home/.local/share/uv/tools \
+    UV_TOOL_BIN_DIR=/data/home/.local/bin \
+    NPM_CONFIG_PREFIX=/data/home/.local \
+    PIP_USER=1 \
+    GOPATH=/data/home/go \
+    GOBIN=/data/home/.local/bin \
+    CARGO_HOME=/data/home/.cargo \
+    RUSTUP_HOME=/data/home/.rustup \
+    PATH=/data/home/.local/bin:/data/home/.cargo/bin:/data/home/.local/go/bin:/data/home/go/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
 
 WORKDIR /workspace
 USER pi

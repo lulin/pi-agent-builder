@@ -7,7 +7,7 @@ SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 SCRIPT_DIR="$(cd -- "$(dirname -- "$SCRIPT_PATH")" && pwd)"
 REPO_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 PROGRAM="${0##*/}"
-VERSION="0.3.0"
+VERSION="0.4.0"
 
 CONFIG_DIR="${PICTL_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/pictl}"
 CONFIG_FILE="${PICTL_CONFIG:-$CONFIG_DIR/config.env}"
@@ -41,10 +41,10 @@ unset __name __PICTL_OVERRIDES
 : "${PI_WEB_HOST:=127.0.0.1}"
 : "${PI_WEB_BIND:=127.0.0.1}"
 : "${PI_NETWORK:=host}"
-: "${PI_WORKSPACE:=$HOME/pi-workspace}"
+: "${PI_WORKSPACE:=$HOME/Agentic/PWU}"
 : "${PI_DATA_VOLUME:=pictl-data}"
 : "${PI_SELINUX:=auto}"
-: "${PI_SELINUX_MODE:=Z}"
+: "${PI_SELINUX_MODE:=z}"
 : "${PI_USERNS:=auto}"
 : "${PI_CONTAINER_UID:=auto}"
 : "${PI_CONTAINER_GID:=auto}"
@@ -159,16 +159,10 @@ data_mount() {
 }
 
 workspace_mount() {
-  local volume="${PI_WORKSPACE_VOLUME:-}"
   local dir
-  if [ -n "$volume" ]; then
-    ensure_volume "$volume"
-    printf '%s:/workspace:U' "$volume"
-  else
-    dir="$(normalize_path "$PI_WORKSPACE")"
-    mkdir -p "$dir"
-    printf '%s:/workspace%s' "$dir" "$(selinux_suffix)"
-  fi
+  dir="$(normalize_path "$PI_WORKSPACE")"
+  mkdir -p "$dir"
+  printf '%s:/workspace%s' "$dir" "$(selinux_suffix)"
 }
 
 container_exists() {
@@ -261,20 +255,21 @@ resolve_image_ids() {
 }
 
 build_base_args() {
+  local workdir="${1:-/workspace}"
   BASE_ARGS=()
   if [ -f "$CONTAINER_ENV_FILE" ]; then
     BASE_ARGS+=(--env-file "$CONTAINER_ENV_FILE")
   fi
   BASE_ARGS+=(
     --init
-    --workdir /workspace
+    --workdir "$workdir"
     --env "HOME=/data/home"
     --env "PI_CODING_AGENT_DIR=/data/pi-agent"
     --env "PI_WEB_DATA_DIR=/data/pi-web"
-    --env "PI_WEB_CWD=/workspace"
+    --env "PI_WEB_CWD=$workdir"
     --env "LANG=C.UTF-8"
     --env "PYTHONUNBUFFERED=1"
-    --env "PATH=/data/home/.local/bin:/data/home/.cargo/bin:/data/home/.local/go/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
+    --env "PATH=/data/home/.local/bin:/data/home/.cargo/bin:/data/home/.local/go/bin:/data/home/go/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
   )
   if [ -n "${TZ:-}" ]; then
     BASE_ARGS+=(--env "TZ=$TZ")
@@ -301,7 +296,7 @@ build_base_args() {
 }
 
 build_common_args() {
-  build_base_args
+  build_base_args /workspace
   COMMON_ARGS=("${BASE_ARGS[@]}")
   COMMON_ARGS+=(--volume "$(workspace_mount)")
 }
@@ -430,7 +425,7 @@ cmd_init() {
   local ws
   mkdir -p "$CONFIG_DIR"
   ws="$(normalize_path "$PI_WORKSPACE")"
-  mkdir -p "$ws"
+  mkdir -p "$HOME/Agentic" "$ws"
 
   if [ -f "$CONFIG_FILE" ]; then
     say "Config already exists: $CONFIG_FILE"
@@ -446,13 +441,12 @@ cmd_init() {
       printf 'PI_WORKSPACE=%q\n' "$ws"
       printf 'PI_DATA_VOLUME=%q\n' "$PI_DATA_VOLUME"
       printf '# PI_DATA_DIR=%q\n' "$HOME/pi-data"
-      printf '# PI_WORKSPACE_VOLUME=%q\n' "pi-workspace"
       printf 'PI_SELINUX=%q\n' "$PI_SELINUX"
       printf 'PI_SELINUX_MODE=%q\n' "$PI_SELINUX_MODE"
       printf 'PI_USERNS=%q\n' "$PI_USERNS"
       printf 'PI_CONTAINER_UID=%q\n' "$PI_CONTAINER_UID"
       printf 'PI_CONTAINER_GID=%q\n' "$PI_CONTAINER_GID"
-      printf '# One mount per line, in podman -v syntax (add :Z on SELinux):\n'
+      printf '# One mount per line, in podman -v syntax (add :z on SELinux for sharing):\n'
       printf 'PI_EXTRA_MOUNTS=%q\n' ""
     } > "$CONFIG_FILE"
     say "Wrote $CONFIG_FILE"
@@ -726,7 +720,7 @@ cmd_status() {
   printf 'URL:          %s\n' "$url"
   printf 'HTTP:         %s\n' "${code:-n/a}"
   printf 'Service:      %s\n' "$unit_state"
-  printf 'Workspace:    %s\n' "${PI_WORKSPACE_VOLUME:-$PI_WORKSPACE}"
+  printf 'Workspace:    %s\n' "$PI_WORKSPACE"
   if [ -n "${PI_DATA_DIR:-}" ]; then
     printf 'Data:         %s\n' "$PI_DATA_DIR"
   else
@@ -780,24 +774,31 @@ cmd_exec() {
 cmd_tui() {
   local dir="$PWD"
   require_podman
-  if [ "$#" -gt 0 ] && [ "$1" != "--" ] && [ -d "$1" ]; then
-    dir="$1"
-    shift
+  if [ "$#" -gt 0 ] && [ "$1" != "--" ]; then
+    case "$1" in
+      -*) ;;
+      *) dir="$1"; shift ;;
+    esac
   fi
   if [ "${1:-}" = "--" ]; then
     shift
   fi
   [ -d "$dir" ] || die "not a directory: $dir"
   dir="$(cd -- "$dir" && pwd)"
+  case "$dir" in
+    *:*) die "paths containing ':' are not supported: $dir" ;;
+    /|/bin|/sbin|/lib|/lib64|/usr|/usr/*|/etc|/etc/*|/var|/var/*|/data|/data/*|/workspace|/workspace/*|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*|/run|/run/*)
+      die "refusing to mount a container system path as the TUI workspace: $dir" ;;
+  esac
   ensure_image
-  build_base_args
+  build_base_args "$dir"
 
   local args=(run --rm --interactive --tty --name "pi-tui-$$-$(date +%s)")
   args+=("${BASE_ARGS[@]}")
   args+=(--network=host)
   args+=(--env "TERM=${TERM:-xterm-256color}")
   args+=(--env "COLORTERM=${COLORTERM:-truecolor}")
-  args+=(--volume "${dir}:/workspace$(selinux_suffix)")
+  args+=(--volume "${dir}:${dir}$(selinux_suffix)")
   args+=(--entrypoint /usr/local/bin/pi-entrypoint)
   args+=("$PI_IMAGE" pi)
   args+=("$@")
