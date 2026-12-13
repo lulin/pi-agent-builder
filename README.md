@@ -541,28 +541,38 @@ Pi extensions are user state. If a downstream image bakes files into
 installing extensions at runtime, or have the downstream entrypoint copy
 defaults into `/data` on first start.
 
-## Optional China mirrors
+## Runtime China mirrors
 
-The base build accepts optional **runtime** mirror arguments. They are applied
-in a final layer, after every tool has been installed, so a slow domestic mirror
-cannot break the ACR build. They are empty by default:
+The base image enables China mirrors **by default**, but only in the final
+layer, after every tool has been installed. The ACR build itself always uses
+upstream apt/npm/PyPI; it does not need to reach the mirrors.
 
-| Build arg | Values | Effect |
+| Build arg | Default | Effect |
 |---|---|---|
-| `APT_MIRROR` | `ustc`, `tuna`, empty | Rewrites Debian sources for later in-container apt use |
-| `NPM_REGISTRY` | URL, empty | Writes the global npm registry for runtime npm use |
-| `UV_INDEX_URL` | URL, empty | Writes `/etc/uv/uv.toml` and `/etc/pip.conf` for runtime uv/pip use |
+| `APT_MIRROR` | `ustc` (alt: `tuna`) | Rewrites Debian sources for later in-container apt use |
+| `NPM_REGISTRY` | `https://registry.npmmirror.com` | Writes the global npm registry for runtime npm use |
+| `UV_INDEX_URL` | `https://mirrors.ustc.edu.cn/pypi/simple` | Writes `/etc/uv/uv.toml` and `/etc/pip.conf` for runtime uv/pip use |
 
-Example ACR build args:
+These defaults are applied by the final `RUN`, which only rewrites files; it
+does not download anything. If you need different mirrors, set the build args
+in ACR. To disable a mirror, pass an empty build arg directly (for example
+`podman build --build-arg UV_INDEX_URL= ...`).
+
+The image also sets China defaults for tools that are not installed by the base
+but may be added later:
 
 ```text
-APT_MIRROR=ustc
-NPM_REGISTRY=https://registry.npmmirror.com
-UV_INDEX_URL=https://mirrors.ustc.edu.cn/pypi/simple
+GOPROXY=https://goproxy.cn,direct
+GOSUMDB=sum.golang.google.cn
+RUSTUP_DIST_SERVER=https://mirrors.ustc.edu.cn/rust-static
+RUSTUP_UPDATE_ROOT=https://mirrors.ustc.edu.cn/rust-static/rustup
+CARGO_MIRROR_URL=sparse+https://mirrors.ustc.edu.cn/crates.io-index/
 ```
 
-These arguments do **not** change where the ACR build downloads from; ACR uses
-the upstream apt/npm/PyPI registries. They only configure the running container.
+`CARGO_MIRROR_URL` is written to `~/.cargo/config.toml` by the entrypoint only
+when that file does not exist. Override these variables in
+`~/.config/pictl/container.env` if needed.
+
 `pictl build` also accepts `PIP_INDEX_URL` as a legacy alias for
 `UV_INDEX_URL`.
 

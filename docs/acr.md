@@ -80,14 +80,14 @@ The Dockerfile exposes these arguments:
 | `PI_WEB_UI_VERSION` | `0.122.0` | `pi-web-ui` npm version |
 | `TYPEBOX_VERSION` | `1.3.27` | `typebox` version (matches Pi 1.10) |
 | `UV_VERSION` | `0.13.15` | `uv` version from PyPI |
-| `UV_INDEX_URL` | empty | Runtime uv/pip index; writes `/etc/uv/uv.toml` and `/etc/pip.conf` |
-| `NPM_REGISTRY` | empty | Runtime global npm registry |
-| `APT_MIRROR` | empty | Runtime Debian mirror (`ustc` or `tuna`) |
+| `UV_INDEX_URL` | `https://mirrors.ustc.edu.cn/pypi/simple` | Runtime uv/pip index; writes `/etc/uv/uv.toml` and `/etc/pip.conf` |
+| `NPM_REGISTRY` | `https://registry.npmmirror.com` | Runtime global npm registry |
+| `APT_MIRROR` | `ustc` | Runtime Debian mirror (`ustc` or `tuna`) |
 | `PI_UID`, `PI_GID` | `1000` | Image user. Set to your local `id -u` / `id -g` if the ACR image should literally run as you; otherwise `pictl` maps your host user onto 1000 with `keep-id`. |
 
 The three mirror arguments are applied in a final layer, after all tools are
 installed. They configure the running container, not the ACR builder; the
-builder always uses upstream registries. A typical runtime combination is:
+builder always uses upstream registries. Their defaults are:
 
 ```text
 APT_MIRROR=ustc
@@ -95,12 +95,17 @@ NPM_REGISTRY=https://registry.npmmirror.com
 UV_INDEX_URL=https://mirrors.ustc.edu.cn/pypi/simple
 ```
 
+You do not need to add them to the ACR build rule unless you want different
+values. The final layer only writes config files, so it does not depend on the
+mirrors being reachable from the ACR builder.
+
 `PIP_INDEX_URL` is accepted by `pictl build` as a legacy alias for
 `UV_INDEX_URL`.
 
-If the ACR build form has a **Build arguments / 构建参数** field, add them
-there. If it does not (some Personal Edition consoles), edit the `ARG` defaults
-in the Dockerfile and commit the change.
+If you want different mirror values and the ACR build form has a
+**Build arguments / 构建参数** field, add them there. If it does not (some
+Personal Edition consoles), edit the `ARG` defaults in the Dockerfile and
+commit the change.
 
 ## 4. Make the base images reachable from ACR
 

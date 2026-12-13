@@ -29,9 +29,12 @@ ARG PI_VERSION=1.10.0
 ARG PI_WEB_UI_VERSION=0.122.0
 ARG TYPEBOX_VERSION=1.3.27
 ARG UV_VERSION=0.13.15
-ARG UV_INDEX_URL=
-ARG NPM_REGISTRY=
-ARG APT_MIRROR=
+# Runtime mirrors are enabled by default. The build stage above uses upstream
+# apt/npm/PyPI; these values are written in the final layer only and never
+# fetched from during the ACR build.
+ARG UV_INDEX_URL=https://mirrors.ustc.edu.cn/pypi/simple
+ARG NPM_REGISTRY=https://registry.npmmirror.com
+ARG APT_MIRROR=ustc
 ARG PI_UID=1000
 ARG PI_GID=1000
 
@@ -185,6 +188,11 @@ ENV HOME=/data/home \
     GOBIN=/data/home/.local/bin \
     CARGO_HOME=/data/home/.cargo \
     RUSTUP_HOME=/data/home/.rustup \
+    CARGO_MIRROR_URL=sparse+https://mirrors.ustc.edu.cn/crates.io-index/ \
+    RUSTUP_DIST_SERVER=https://mirrors.ustc.edu.cn/rust-static \
+    RUSTUP_UPDATE_ROOT=https://mirrors.ustc.edu.cn/rust-static/rustup \
+    GOPROXY=https://goproxy.cn,direct \
+    GOSUMDB=sum.golang.google.cn \
     PATH=/data/home/.local/bin:/data/home/.cargo/bin:/data/home/.local/go/bin:/data/home/go/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
 
 WORKDIR /workspace
