@@ -143,6 +143,23 @@ cd ~/Agentic                # Pi has no global cwd setting; this is the conventi
 pi
 ```
 
+`bootstrap.sh` detects WSL and VM guests and stays native: no Podman, no
+`pictl`. You can force it explicitly:
+
+```bash
+./bootstrap.sh --native
+./bootstrap.sh --env wsl
+./bootstrap.sh --env vm
+./bootstrap.sh --env native
+```
+
+`--env` accepts `auto`, `native`, `wsl`, or `vm`. Detection uses
+`WSL_DISTRO_NAME`, `/proc/version`, `systemd-detect-virt`, and DMI data; if it
+guesses wrong, use `--env`.
+
+`./setup.sh --native` (or `--env wsl|vm`) delegates to the local
+`bootstrap.sh` when run from a clone.
+
 `pictl init` creates `~/Agentic`, the default TUI workspace, and the web
 workspace `~/Agentic/PWU`.
 

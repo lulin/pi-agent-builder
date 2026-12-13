@@ -11,6 +11,7 @@ WITH_GO=1
 WITH_NODE=1
 UPDATE_PI=0
 DRY_RUN=0
+TARGET_ENV=auto
 
 if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then
   C_RESET=$'\033[0m'
@@ -37,6 +38,8 @@ Usage:
   ./bootstrap.sh [options]
 
 Options:
+  --native          Host tools only; never install/use Podman
+  --env KIND        Override detection: auto | native | wsl | vm
   --with-podman     Install Podman (for the Linux desktop container setup)
   --with-web-ui     Install the pi-web-ui npm package on the host
   --no-rust         Skip Rust
@@ -62,6 +65,12 @@ EOF
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --with-podman) WITH_PODMAN=1; shift ;;
+    --native) TARGET_ENV=native; shift ;;
+    --env)
+      [ "$#" -ge 2 ] || die "--env needs a value (auto|native|wsl|vm)"
+      TARGET_ENV="$2"
+      shift 2
+      ;;
     --with-web-ui) WITH_WEB_UI=1; shift ;;
     --no-rust) WITH_RUST=0; shift ;;
     --no-go) WITH_GO=0; shift ;;
@@ -72,6 +81,15 @@ while [ "$#" -gt 0 ]; do
     *) die "unknown option: $1 (try --help)" ;;
   esac
 done
+
+case "$TARGET_ENV" in
+  auto|native|wsl|vm) ;;
+  *) die "unknown --env value '$TARGET_ENV' (expected auto, native, wsl, or vm)" ;;
+esac
+
+if [ "$TARGET_ENV" = "native" ] && [ "$WITH_PODMAN" = 1 ]; then
+  die "--native and --with-podman are mutually exclusive"
+fi
 
 run() {
   if [ "$DRY_RUN" = 1 ]; then
@@ -88,7 +106,58 @@ sudo_run() {
 }
 
 is_wsl() {
-  grep -qiE '(microsoft|wsl)' /proc/version 2>/dev/null
+  [ -n "${WSL_DISTRO_NAME:-}" ] && return 0
+  grep -qiE '(microsoft|wsl)' /proc/version 2>/dev/null && return 0
+  command -v systemd-detect-virt >/dev/null 2>&1 || return 1
+  systemd-detect-virt 2>/dev/null | grep -qE '^(wsl|microsoft)$'
+}
+
+is_vm() {
+  local virt dmi
+  if command -v systemd-detect-virt >/dev/null 2>&1; then
+    virt="$(systemd-detect-virt --vm 2>/dev/null || true)"
+    case "$virt" in
+      ""|none) ;;
+      *) VM_DETAIL="$virt"; return 0 ;;
+    esac
+  fi
+  dmi="$(cat /sys/class/dmi/id/sys_vendor /sys/class/dmi/id/product_name 2>/dev/null | tr '\n' ' ' | tr '[:upper:]' '[:lower:]')"
+  case "$dmi" in
+    *virtualbox*|*vmware*|*kvm*|*qemu*|*xen*|*bochs*|*parallels*|*hyper-v*|*virtual*)
+      VM_DETAIL="dmi"
+      return 0
+      ;;
+  esac
+  return 1
+}
+
+is_container() {
+  [ -f /.dockerenv ] && return 0
+  [ -f /run/.containerenv ] && return 0
+  command -v systemd-detect-virt >/dev/null 2>&1 && systemd-detect-virt --container 2>/dev/null | grep -qvE '^(none|)$'
+}
+
+detect_environment() {
+  ENV_KIND=""
+  ENV_DETAIL=""
+  if [ "$TARGET_ENV" != auto ]; then
+    ENV_KIND="$TARGET_ENV"
+    ENV_DETAIL="forced"
+    return 0
+  fi
+  if is_wsl; then
+    ENV_KIND=wsl
+    ENV_DETAIL="Microsoft WSL"
+  elif is_container; then
+    ENV_KIND=container
+    ENV_DETAIL="container"
+  elif is_vm; then
+    ENV_KIND=vm
+    ENV_DETAIL="${VM_DETAIL:-virtual machine}"
+  else
+    ENV_KIND=native
+    ENV_DETAIL="bare metal"
+  fi
 }
 
 detect_package_manager() {
@@ -429,6 +498,16 @@ print_summary() {
   done
 }
 
+detect_environment
+if [ "$WITH_PODMAN" = 1 ] && [ "$ENV_KIND" != "native" ]; then
+  warn "Detected $ENV_KIND; Podman is usually unnecessary here. Continuing because --with-podman was passed."
+fi
+if [ "$TARGET_ENV" = "auto" ]; then
+  say "Detected environment: $ENV_KIND ($ENV_DETAIL)"
+else
+  say "Environment: $ENV_KIND (forced)"
+fi
+
 detect_package_manager
 
 if [ "$(id -u)" -eq 0 ]; then
@@ -482,7 +561,7 @@ fi
 hash -r
 print_summary
 
-if is_wsl; then
+if [ "$ENV_KIND" = "wsl" ]; then
   say ""
   if [ ! -d /run/systemd/system ]; then
     warn "WSL: systemd is not running. Pi's TUI works now; for background services,"
@@ -496,8 +575,12 @@ info "Next steps"
 say "  Open a new shell (or source ~/.bashrc) to pick up the PATH changes."
 say "  Host / WSL:  cd /path/to/project && pi"
 say "               pi-web-ui --cwd ~/Agentic/PWU --no-browser   (if installed)"
-say "  Linux desktop container:"
-say "     cd $repo_dir"
-say "     ./bin/pictl init"
-say "     ./bin/pictl build       # or set PI_IMAGE to your ACR image and pull"
-say "     ./bin/pictl service install"
+if [ "$WITH_PODMAN" = 1 ]; then
+  say "  Linux desktop container:"
+  say "     cd $repo_dir"
+  say "     ./bin/pictl init"
+  say "     ./bin/pictl build       # or set PI_IMAGE to your ACR image and pull"
+  say "     ./bin/pictl service install"
+else
+  say "  Native mode: no Podman, no pictl. Run Pi directly from a project."
+fi
