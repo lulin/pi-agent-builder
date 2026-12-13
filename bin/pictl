@@ -7,7 +7,7 @@ SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 SCRIPT_DIR="$(cd -- "$(dirname -- "$SCRIPT_PATH")" && pwd)"
 REPO_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 PROGRAM="${0##*/}"
-VERSION="0.5.0"
+VERSION="0.6.0"
 
 CONFIG_DIR="${PICTL_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/pictl}"
 CONFIG_FILE="${PICTL_CONFIG:-$CONFIG_DIR/config.env}"
@@ -683,14 +683,145 @@ cmd_restart() {
   cmd_start
 }
 
+config_value() {
+  local key="$1"
+  [ -f "$CONFIG_FILE" ] || return 0
+  ( . "$CONFIG_FILE" >/dev/null 2>&1 || true; eval "printf '%s' \"\${$key:-}\"" )
+}
+
+update_config_value() {
+  local key="$1"
+  local value="$2"
+  local tmp
+  [ -f "$CONFIG_FILE" ] || die "config file not found: $CONFIG_FILE"
+  tmp="$(mktemp "${TMPDIR:-/tmp}/pictl-config.XXXXXX")" || die "mktemp failed"
+  awk -v key="$key" -v val="$value" '
+    BEGIN { done = 0 }
+    $0 ~ "^[[:space:]]*(export[[:space:]]+)?" key "=" {
+      if (!done) print key "=" val
+      done = 1
+      next
+    }
+    { print }
+    END { if (!done) print key "=" val }
+  ' "$CONFIG_FILE" > "$tmp" || die "failed to update $CONFIG_FILE"
+  mv -f "$tmp" "$CONFIG_FILE" || die "failed to replace $CONFIG_FILE"
+  chmod 600 "$CONFIG_FILE" 2>/dev/null || true
+}
+
+remove_config_key() {
+  local key="$1"
+  local tmp
+  [ -f "$CONFIG_FILE" ] || return 0
+  tmp="$(mktemp "${TMPDIR:-/tmp}/pictl-config.XXXXXX")" || die "mktemp failed"
+  awk -v key="$key" '$0 ~ "^[[:space:]]*(export[[:space:]]+)?" key "=" { next } { print }' \
+    "$CONFIG_FILE" > "$tmp" || die "failed to update $CONFIG_FILE"
+  mv -f "$tmp" "$CONFIG_FILE" || die "failed to replace $CONFIG_FILE"
+  chmod 600 "$CONFIG_FILE" 2>/dev/null || true
+}
+
+migrate_config() {
+  local ws mode
+  [ -f "$CONFIG_FILE" ] || return 0
+  ws="$(config_value PI_WORKSPACE)"
+  if [ -z "$ws" ] || [ "${ws%/}" = "$HOME/pi-workspace" ]; then
+    update_config_value PI_WORKSPACE "$HOME/Agentic/PWU"
+    say "Migrated PI_WORKSPACE to $HOME/Agentic/PWU"
+    if [ -d "$HOME/pi-workspace" ]; then
+      say "Old workspace still exists at $HOME/pi-workspace; move files manually if needed."
+    fi
+  fi
+  mode="$(config_value PI_SELINUX_MODE)"
+  if [ "$mode" = "Z" ]; then
+    update_config_value PI_SELINUX_MODE z
+    say "Migrated PI_SELINUX_MODE from Z (private) to z (shared)."
+  fi
+  if grep -Eq '^[[:space:]]*(export[[:space:]]+)?PI_WORKSPACE_VOLUME=' "$CONFIG_FILE"; then
+    remove_config_key PI_WORKSPACE_VOLUME
+    say "Removed PI_WORKSPACE_VOLUME; the workspace is now a host bind mount."
+  fi
+  mkdir -p "$HOME/Agentic" "$HOME/Agentic/PWU"
+}
+
 cmd_update() {
+  local image="$PI_IMAGE"
+  local migrate=0
+  local service_mode="auto"
+
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --image)
+        [ "$#" -ge 2 ] || die "--image needs a value"
+        image="$2"
+        shift 2
+        ;;
+      --migrate)
+        migrate=1
+        shift
+        ;;
+      --service)
+        service_mode="force"
+        shift
+        ;;
+      --no-service)
+        service_mode="none"
+        shift
+        ;;
+      --pull)
+        shift
+        ;;
+      -h|--help)
+        cat <<'PICTL_USAGE'
+Usage: pictl update [options]
+
+Pull the configured image and apply it.
+
+Options:
+  --image REF       Update PI_IMAGE in the config before pulling
+  --migrate         Migrate legacy config defaults
+  --service         Install the systemd unit even if it is not installed
+  --no-service      Pull only; do not restart a container or service
+  --pull            Accepted for setup.sh compatibility (update always pulls)
+PICTL_USAGE
+        return 0
+        ;;
+      *)
+        die "unknown update option: $1 (try 'pictl update --help')"
+        ;;
+    esac
+  done
+
+  case "$image" in
+    *[!A-Za-z0-9._/:@-]*) die "invalid image reference: $image" ;;
+  esac
+
+  if [ "$image" != "$PI_IMAGE" ]; then
+    update_config_value PI_IMAGE "$image"
+    PI_IMAGE="$image"
+    say "Configured PI_IMAGE=$PI_IMAGE"
+  fi
+
+  if [ "$migrate" = 1 ]; then
+    migrate_config
+  fi
+
   require_podman
   case "$PI_IMAGE" in
     localhost/*) die "PI_IMAGE is a local image; run '$PROGRAM build' instead" ;;
   esac
   say "Pulling $PI_IMAGE ..."
   "$PODMAN" pull "$PI_IMAGE"
-  cmd_restart
+
+  if [ "$service_mode" = "none" ]; then
+    say "Image pulled; service/container not restarted (--no-service)."
+    return 0
+  fi
+
+  if [ "$service_mode" = "force" ] || service_is_installed; then
+    service_install
+  else
+    cmd_restart
+  fi
 }
 
 cmd_status() {
@@ -1003,7 +1134,7 @@ main() {
     start) cmd_start ;;
     stop) cmd_stop ;;
     restart) cmd_restart ;;
-    update) cmd_update ;;
+    update) cmd_update "$@" ;;
     status) cmd_status ;;
     logs) cmd_logs "$@" ;;
     shell) cmd_shell ;;

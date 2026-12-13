@@ -177,7 +177,7 @@ pictl pull                 pull PI_IMAGE
 pictl start                start pi-web-ui in the background
 pictl stop                 stop it (data is kept)
 pictl restart              restart the container or systemd unit
-pictl update               pull a new image, then restart
+pictl update [options]     pull image, migrate config, restart service/container
 pictl status               container/service/URL/data summary
 pictl logs [-f]            container logs
 pictl open                 open the Web UI
@@ -202,6 +202,24 @@ PI_IMAGE=localhost/pi-agent:latest PI_WEB_PORT=9000 ./bin/pictl start
 
 `bootstrap.sh` symlinks `pictl` to `~/.local/bin/pictl`. The examples use
 `./bin/pictl` so they also work in a fresh clone.
+
+### Updating the image and service
+
+```bash
+pictl update [--image REF] [--migrate] [--service|--no-service]
+```
+
+`pictl update` pulls `PI_IMAGE`, then:
+
+- If the systemd unit is installed, it refreshes the unit and restarts it.
+- If no unit is installed, it restarts the plain container (or starts it).
+- `--service` installs the unit even if it was not installed.
+- `--no-service` only pulls; it does not restart anything.
+- `--image REF` updates `PI_IMAGE` in `config.env` first.
+- `--migrate` applies the same legacy config migration as `setup.sh`.
+
+It does not replace the installed `pictl` script itself; run `setup.sh` for a
+launcher update. Use `pictl update --help` for the reminder.
 
 ### TUI mode
 
@@ -319,8 +337,10 @@ with the new image:
 ./setup.sh ... --pull --migrate --service
 ```
 
-If you start the web container manually instead, run `pictl restart` after the
-image refresh so the new image is used.
+If the launcher is already current and only the image/service needs an update,
+`pictl update --migrate` does the image pull, config migration, and service
+detection. If you start the web container manually instead, run `pictl restart`
+after the image refresh so the new image is used.
 
 What the upgrade does:
 
