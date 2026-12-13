@@ -550,13 +550,22 @@ upstream apt/npm/PyPI; it does not need to reach the mirrors.
 | Build arg | Default | Effect |
 |---|---|---|
 | `APT_MIRROR` | `ustc` (alt: `tuna`) | Rewrites Debian sources for later in-container apt use |
-| `NPM_REGISTRY` | `https://registry.npmmirror.com` | Writes the global npm registry for runtime npm use |
+| `NPM_REGISTRY` | `https://registry.npmmirror.com` | Writes the global npm registry and sets `NPM_CONFIG_REGISTRY` for runtime npm use |
 | `UV_INDEX_URL` | `https://mirrors.ustc.edu.cn/pypi/simple` | Writes `/etc/uv/uv.toml` and `/etc/pip.conf` for runtime uv/pip use |
 
 These defaults are applied by the final `RUN`, which only rewrites files; it
-does not download anything. If you need different mirrors, set the build args
-in ACR. To disable a mirror, pass an empty build arg directly (for example
-`podman build --build-arg UV_INDEX_URL= ...`).
+does not download anything. npm also gets `NPM_CONFIG_REGISTRY` as an
+environment variable because `NPM_CONFIG_PREFIX=/data/home/.local` moves npm's
+global config path out of `/usr/local`. If you need different mirrors, set the
+build args in ACR. To disable a mirror, pass an empty build arg directly (for
+example `podman build --build-arg UV_INDEX_URL= ...`).
+
+Check the npm value inside a rebuilt container:
+
+```bash
+pictl exec npm config get registry
+pictl exec printenv NPM_CONFIG_REGISTRY
+```
 
 The image also sets China defaults for tools that are not installed by the base
 but may be added later:
@@ -599,6 +608,32 @@ Do not mount a volume over `/usr/local`. It contains Node, Python, `uv`, Pi,
 `pi-web-ui`, and their modules; a volume would hide the image versions or keep
 stale copies after an image update. For system packages, add them to a
 downstream image instead.
+
+## npm still uses registry.npmjs.org
+
+`NPM_CONFIG_PREFIX=/data/home/.local` changes npm's global config location, so
+an npmrc written at build time in `/usr/local/etc/npmrc` is not enough. The
+rebuilt image also sets `NPM_CONFIG_REGISTRY`.
+
+Check:
+
+```bash
+pictl exec npm config get registry
+pictl exec printenv NPM_CONFIG_REGISTRY
+```
+
+On an older image, set it explicitly and restart:
+
+```bash
+# ~/.config/pictl/container.env
+NPM_CONFIG_REGISTRY=https://registry.npmmirror.com
+```
+
+```bash
+pictl restart
+```
+
+For a permanent fix, rebuild and pull the current image.
 
 ## API keys
 

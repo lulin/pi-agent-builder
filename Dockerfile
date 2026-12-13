@@ -183,6 +183,7 @@ ENV HOME=/data/home \
     UV_TOOL_DIR=/data/home/.local/share/uv/tools \
     UV_TOOL_BIN_DIR=/data/home/.local/bin \
     NPM_CONFIG_PREFIX=/data/home/.local \
+    NPM_CONFIG_REGISTRY=${NPM_REGISTRY} \
     PIP_USER=1 \
     GOPATH=/data/home/go \
     GOBIN=/data/home/.local/bin \
