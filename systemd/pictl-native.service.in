@@ -1,0 +1,21 @@
+[Unit]
+Description=Pictl - Pi Web UI (native)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=simple
+Environment=HOME=%h
+Environment=PICTL_MODE=native
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart="@PICTL@" run
+Restart=on-failure
+RestartSec=10
+TimeoutStartSec=300
+TimeoutStopSec=30
+KillMode=mixed
+
+[Install]
+WantedBy=default.target

@@ -8,6 +8,7 @@ docs
 examples
 systemd
 setup.sh
+scripts
 *.md
 *.tar
 *.tar.gz

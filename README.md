@@ -39,128 +39,142 @@ small and makes Pi upgrades a single ACR build.
 
 ## Quick start
 
-### 1. Build through Aliyun ACR
+The repository deploys one of two mutually exclusive modes:
 
-Push this repository to GitHub. In ACR, create a repository such as
-`pi-agent` and add a build rule:
+| Mode | Where | Web UI port |
+|---|---|---|
+| `container` | Linux desktop with rootless Podman | `8787` |
+| `native` | WSL or Linux VM guest | `8788` |
 
-| Setting | Value |
-|---|---|
-| Branch | `main` (or your release branch) |
-| Dockerfile path | `Dockerfile` |
-| Build context | `/` |
-| Image tag | `latest` |
-| Trigger | On push |
+`setup.sh --mode auto` chooses native for WSL/VM and container for bare-metal
+Linux. Use `--mode` when detection is not what you want.
 
-See [docs/acr.md](docs/acr.md) for the full ACR walkthrough, build args, and
-base-image mirroring.
+Only one mode is installed at a time. `setup.sh` stops/disables the other
+mode's `pictl.service` when switching, keeps the old data, and does not migrate
+sessions between container and native data stores.
 
-Then on the Linux PC, clone the repository and run the setup script:
+### 1. Container mode
+
+Build the image through ACR first (see [docs/acr.md](docs/acr.md)), then:
 
 ```bash
 git clone https://github.com/lulin/pi-agent-builder.git
 cd pi-agent-builder
 
 podman login registry.cn-hangzhou.aliyuncs.com
-./setup.sh --image registry.cn-hangzhou.aliyuncs.com/your-namespace/pi-agent:latest
+./setup.sh --mode container --image registry.cn-hangzhou.aliyuncs.com/your-namespace/pi-agent:latest
 ```
 
-`setup.sh` installs `pictl` into `~/.local/bin`, creates
-`~/.config/pictl/`, checks the image, and offers to pull it, build it locally,
-or tag a locally pulled image with the expected tag. Add `--service` to install
-the systemd user unit immediately.
-
-Useful flags:
-
-```text
---image REF           expected image; written to config
---source-image REF    pull/tag REF as the expected image
---pull                pull/refresh the exact image (also when present)
---build               build locally if missing (requires repo)
---no-pull             print instructions instead of pulling
---service             install and start the systemd user unit
---yes                 non-interactive pull
---migrate             migrate legacy config defaults from older setups
-```
-
-Or install without cloning:
+`setup.sh` installs `pictl` into `~/.local/bin`, creates `~/.config/pictl/`,
+writes the mode and port, and pulls/checks the image. It does not install the
+systemd unit; do that with `pictl`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lulin/pi-agent-builder/main/setup.sh \
-  | sh -s -- --image registry.cn-hangzhou.aliyuncs.com/your-namespace/pi-agent:latest
+pictl service install
+pictl open
 ```
 
-For the `develop` branch, use the matching ref on the `sh` side of the pipe:
+Podman must be installed by the distribution; `setup.sh` does not install it.
+
+### 2. Native mode
+
+For WSL or a Linux VM guest, no Podman or image is needed:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lulin/pi-agent-builder/develop/setup.sh \
-  | PICTL_REF=develop sh -s -- --image registry.cn-hangzhou.aliyuncs.com/your-namespace/pi-agent:latest
+git clone https://github.com/lulin/pi-agent-builder.git
+cd pi-agent-builder
+./setup.sh --mode native
 ```
 
-For a private GitHub repository, use the clone path instead; a plain
-`raw.githubusercontent.com` download has no GitHub credentials.
+Native setup installs only:
 
-Manual equivalent:
+- `pictl`
+- Node.js (if the system version is older than 22.19)
+- Pi
+- pi-web-ui (plus `make`, `g++`, and `python3` when node-pty needs to build)
+
+It does not install or manage uv, Rust, or Go. Already installed Pi/pi-web-ui
+packages are left alone unless you pass `--upgrade`.
+
+Then manage the native web UI through `pictl`:
 
 ```bash
-./bin/pictl init
-# edit ~/.config/pictl/config.env: PI_IMAGE=...
-./bin/pictl pull
-./bin/pictl start
-./bin/pictl open          # http://127.0.0.1:8787
-./bin/pictl service install
+pictl service install   # systemd user unit, port 8788
+pictl                  # TUI in ~/Agentic
+pictl tui DIR          # TUI in a project
 ```
 
-`pictl service install` creates the systemd **user** unit `pictl.service` and
-starts it at every desktop login. The container data lives in the Podman volume
-`pictl-data`; the workspace defaults to `~/Agentic`.
+### 3. Local image build
 
-If Podman is not installed yet, install it with your distribution (for
-example `sudo zypper install podman`). `setup.sh` needs Podman; it does not
-install it for you.
-
-### 2. Or build locally first
+If you do not want to use ACR yet:
 
 ```bash
 ./bin/pictl build         # tags localhost/pi-agent:latest
 ./bin/pictl start
 ```
 
-The wrapper still works with a locally built image; `pictl pull` is skipped
-because `PI_IMAGE` points at `localhost/pi-agent:latest`.
+### Useful `setup.sh` flags
 
-### 3. Native WSL / VM
+```text
+--mode auto|container|native   choose the deployment mode
+--image REF                    container image (container mode only)
+--source-image REF             tag a locally pulled image
+--pull                         refresh an existing container image
+--build                        build locally if the image is missing
+--no-pull                      print pull instructions instead
+--upgrade                      native mode: upgrade Pi and pi-web-ui
+--migrate                      migrate legacy config defaults
+--yes                          non-interactive pull
+```
 
-Native WSL and VM setup is intentionally **out of scope for this repository**.
-`pictl` and `setup.sh` only manage the container path. A separate native
-bootstrap for the personal WSL/VM environment will be a later task.
+`setup.sh` does not install `pictl.service`; that belongs to `pictl service
+install`.
+
+Or install without cloning:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/lulin/pi-agent-builder/main/setup.sh \
+  | sh -s -- --mode container --image registry.cn-hangzhou.aliyuncs.com/your-namespace/pi-agent:latest
+
+curl -fsSL https://raw.githubusercontent.com/lulin/pi-agent-builder/main/setup.sh \
+  | sh -s -- --mode native
+```
+
+For the `develop` branch, set `PICTL_REF=develop` on the `sh` side. For a
+private repository, use a clone; `raw.githubusercontent.com` has no GitHub
+credentials.
 
 ## The `pictl` launcher
 
-`pictl` is the command wrapper for the container. It uses rootless Podman, maps
-your host user to UID/GID 1000, handles SELinux labels, and supervises the
-`pi-web-ui` process.
+`pictl` is mode-aware:
+
+- `container`: rootless Podman, UID/GID mapping, SELinux labels, and the
+  `pi-web-ui` container.
+- `native`: host Pi and `pi-web-ui`, normally managed as the
+  `pictl.service` systemd user unit on port `8788`.
+
+Container web UI uses `8787`; native web UI uses `8788`.
 
 ```text
 pictl init                 create ~/.config/pictl/, ~/Agentic, and the workspaces
 pictl link                 symlink this script to ~/.local/bin/pictl
 pictl config               show the effective configuration
-pictl build [--push]       build the image locally
-pictl pull                 pull PI_IMAGE
-pictl start                start pi-web-ui in the background
+pictl build [--push]       build the image locally (container only)
+pictl pull                 pull PI_IMAGE (container only)
+pictl start                start pi-web-ui (container or service)
 pictl stop                 stop it (data is kept)
-pictl restart              restart the container or systemd unit
-pictl update [options]     pull image, migrate config, restart service/container
-pictl status               container/service/URL/data summary
-pictl logs [-f]            container logs
+pictl restart              restart the container or systemd service
+pictl update [options]     image/service update by mode
+pictl status               mode/service/URL/data summary
+pictl logs [-f]            container or service logs
 pictl open                 open the Web UI
 pictl token                print the generated token, if the bind is non-loopback
-pictl shell                bash inside the running container
-pictl exec CMD [ARGS...]   run one command inside the container
+pictl shell                bash in web workspace (host or container)
+pictl exec CMD [ARGS...]   run one command in the web workspace
 pictl                      open TUI in PI_TUI_WORKSPACE (default ~/Agentic)
-pictl tui [DIR] [-- ...]   one-shot `pi` TUI container with --rm
-pictl backup [FILE]        archive the /data volume or directory
-pictl restore FILE         restore an archive
+pictl tui [DIR] [-- ...]   one-shot `pi` TUI (native host; container --rm)
+pictl backup [FILE]        archive /data (container only)
+pictl restore FILE         restore an archive (container only)
 pictl service install      install + start the systemd user unit
 pictl service uninstall    remove the unit (data is kept)
 pictl service status       unit status
@@ -182,7 +196,7 @@ PI_IMAGE=localhost/pi-agent:latest PI_WEB_PORT=9000 ./bin/pictl start
 pictl update [--image REF] [--migrate] [--service|--no-service]
 ```
 
-`pictl update` pulls `PI_IMAGE`, then:
+In **container** mode, `pictl update` pulls `PI_IMAGE`, then:
 
 - If the systemd unit is installed, it refreshes the unit and restarts it.
 - If no unit is installed, it restarts the plain container (or starts it).
@@ -191,13 +205,17 @@ pictl update [--image REF] [--migrate] [--service|--no-service]
 - `--image REF` updates `PI_IMAGE` in `config.env` first.
 - `--migrate` applies the same legacy config migration as `setup.sh`.
 
+In **native** mode, `pictl update` only refreshes/restarts
+`pictl.service`. Version upgrades of Pi/pi-web-ui belong to
+`setup.sh --mode native --upgrade`. `--image` is rejected in native mode.
+
 It does not replace the installed `pictl` script itself; run `setup.sh` for a
 launcher update. Use `pictl update --help` for the reminder.
 
 ### TUI mode
 
-Start a disposable `pi` session in any project directory, using the same
-persistent credentials as the web UI:
+Start a `pi` TUI session in any project directory, using the same persistent
+credentials as the web UI:
 
 ```bash
 # no argument: TUI in the default TUI workspace (~/Agentic)
@@ -214,50 +232,45 @@ pictl tui
 /path/to/pi-agent-builder/bin/pictl tui ~/Agentic/other -- --continue
 ```
 
-`pictl tui` mounts the selected directory at the **same absolute path** inside
-the container and uses that path as the working directory. Pi therefore sees a
-unique cwd per project, and its native per-project session grouping works:
+In native mode, `pictl` runs the host `pi` directly. In container mode it mounts
+the selected directory at the **same absolute path** inside the container and
+uses that path as the working directory. Pi sees a unique cwd per project, so
+per-project session grouping works in both modes.
 
-```text
-/data/pi-agent/sessions/--home-you-Agentic-project-a--/
-/data/pi-agent/sessions/--home-you-Agentic-project-b--/
-```
-
-The container itself is disposable (`--rm`); the `pictl-data` volume at `/data`
-keeps Pi config, credentials, and sessions. It can run while the web UI
-container is running. Use `-- --continue` or `/resume` inside Pi to restore a
-conversation.
+Container sessions live in the `pictl-data` volume; native sessions live in
+`~/.pi/agent`. The modes do not share sessions. Use `-- --continue` or
+`/resume` inside Pi to restore a conversation.
 
 `pictl` with no arguments uses `PI_TUI_WORKSPACE` (default `~/Agentic`).
 `pictl tui` without a directory uses the current directory; `pictl tui DIR`
-uses `DIR`. All of them mount the selected directory at the same absolute path
-inside the container.
+uses `DIR`. In container mode all of them mount the selected directory at the
+same absolute path inside the container.
 
-`pictl shell` and `pictl exec` are different: they enter the running web UI
-container at its `PI_WORKSPACE` path (default `~/Agentic`), not your host
-shell's current directory. Use `pictl tui` when you want the current project.
+`pictl shell` and `pictl exec` run in the web UI workspace: in native mode that
+is the host `~/Agentic`, in container mode it is the container's
+`PI_WORKSPACE`. Use `pictl tui` when you want the current project.
 
 ### Pi sessions and `--rm`
 
 Pi stores sessions under the agent directory, grouped by working directory:
 
 ```text
-/data/pi-agent/sessions/--<encoded-cwd>--/<timestamp>_<session-id>.jsonl
+container: /data/pi-agent/sessions/--<encoded-cwd>--/
+native:    ~/.pi/agent/sessions/--<encoded-cwd>--/
 ```
 
-For `pictl tui ~/Agentic/project-a`, the container cwd is
+For `pictl tui ~/Agentic/project-a`, Pi's cwd is
 `/home/you/Agentic/project-a`, so `/resume` and `--continue` only see that
 project's sessions. The web UI uses its `PI_WORKSPACE` path, so its sessions
 are grouped separately.
 
-`--rm` removes only the container. The session files live in the
-`pictl-data` volume, so the next `pictl tui` can resume them even though the
-container was deleted. Merely removing `--rm` does **not** make `pictl tui`
-reuse the previous container: it creates a new container each time. Use
+In container mode, `--rm` removes only the container; sessions live in the
+`pictl-data` volume. In native mode there is no container at all. Merely
+removing `--rm` does **not** make `pictl tui` reuse a previous container. Use
 `pi --continue` or `/resume` for conversation recovery.
 
-If you want session files inside the project instead of the volume, use Pi's
-`sessionDir` setting rather than a custom `.pi-agent` directory:
+If you want session files inside the project instead of the agent dir, use
+Pi's `sessionDir` setting rather than a custom `.pi-agent` directory:
 
 `project-a/.pi/settings.json`:
 
@@ -270,7 +283,8 @@ If you want session files inside the project instead of the volume, use Pi's
 .pi/sessions/
 ```
 
-This keeps global auth/settings in `/data/pi-agent` and puts only the project's
+This keeps global auth/settings in the mode's agent dir (`/data/pi-agent` in
+container mode, `~/.pi/agent` in native mode) and puts only the project's
 session transcripts under `project-a/.pi/sessions`. A separate
 `PI_CODING_AGENT_DIR=.pi-agent` would also move global credentials and settings
 into every project, which is usually not what you want.
@@ -284,8 +298,9 @@ journalctl --user -u pictl -f
 systemctl --user restart pictl
 ```
 
-The unit runs `pictl run` in the foreground, so systemd supervises Podman
-directly. It starts at login and stops at logout unless lingering is enabled:
+The unit runs `pictl run`. In container mode systemd supervises Podman; in
+native mode it supervises `pi-web-ui` directly. It starts at login and stops at
+logout unless lingering is enabled:
 
 ```bash
 loginctl enable-linger "$USER"
@@ -293,40 +308,44 @@ loginctl enable-linger "$USER"
 
 ## Upgrading an existing install
 
-If you installed an earlier version with `setup.sh`, install the latest
-launcher, refresh the image, and migrate legacy config defaults in one run:
+Container mode:
 
 ```bash
 ./setup.sh \
+  --mode container \
   --image registry.cn-hangzhou.aliyuncs.com/your-namespace/pi-agent:latest \
   --pull \
   --migrate
+pictl update --migrate        # apply the new image to the service/container
 ```
 
-Add `--service` if the systemd user unit is already installed; that restarts it
-with the new image:
+Native mode:
 
 ```bash
-./setup.sh ... --pull --migrate --service
+./setup.sh --mode native --upgrade --migrate
+pictl update                  # refresh/restart the native service
 ```
 
+`setup.sh` installs the launcher and prepares tools; it does not install the
+systemd unit. Use `pictl service install` for the first service setup.
+
 If the launcher is already current and only the image/service needs an update,
-`pictl update --migrate` does the image pull, config migration, and service
-detection. If you start the web container manually instead, run `pictl restart`
-after the image refresh so the new image is used.
+`pictl update --migrate` handles the mode-appropriate update.
 
 What the upgrade does:
 
 - Replaces `~/.local/bin/pictl` with the current launcher.
-- `--pull` pulls the image even when that tag already exists locally. Without
-  it, `setup.sh` would consider the old local image sufficient.
+- Container: `--pull` pulls the image even when that tag already exists
+  locally. Without it, `setup.sh` would consider the old local image
+  sufficient.
+- Native: `--upgrade` updates Pi and pi-web-ui.
 - `--migrate` changes legacy defaults:
   - `PI_WORKSPACE=~/pi-workspace` becomes `~/Agentic`
   - `PI_SELINUX_MODE=Z` becomes `z` (shared label)
   - removes `PI_WORKSPACE_VOLUME`, which is no longer supported
 - Creates `~/Agentic`.
-- Keeps the `pictl-data` volume; Pi auth, settings, and sessions are not
-  deleted.
+- Keeps the container `pictl-data` volume and the native `~/.pi/agent` /
+  `~/.pi-web` data; auth, settings, and sessions are not deleted.
 
 Without `--migrate`, the script upgrades `pictl` and prints a warning when it
 finds legacy values, but leaves `config.env` untouched.
@@ -343,9 +362,9 @@ the Dockerfile, the entrypoint, or the systemd template.
 
 ### Minimum runtime requirements
 
-- Linux
+- Linux or WSL2
 - Bash
-- Podman >= 4.3
+- Podman >= 4.3 (container mode only)
 - `curl` (used for readiness checks)
 - `tar` only for `pictl backup` / `restore`
 - `systemctl --user` only for `pictl service ...`
@@ -354,7 +373,7 @@ the Dockerfile, the entrypoint, or the systemd template.
 
 | Goal | Files |
 |---|---|
-| Automated setup from a clone | `setup.sh` + `bin/pictl` (or the whole repository) |
+| Automated setup from a clone | the whole repository (`setup.sh`, `bin/pictl`, `scripts/native-setup.sh`) |
 | Run an already-installed ACR image, TUI, and service | `bin/pictl` only |
 | Build the image locally | the whole repository (`Dockerfile`, `docker/entrypoint.sh`, `bin/pictl`) |
 | Read examples/docs | `examples/`, `docs/` (optional) |
@@ -394,7 +413,8 @@ Or override for one command:
 PI_IMAGE=registry.cn-hangzhou.aliyuncs.com/your-namespace/pi-agent:latest pictl start
 ```
 
-`pictl start` checks `podman image exists "$PI_IMAGE"` and pulls it if missing.
+In container mode, `pictl start` checks `podman image exists "$PI_IMAGE"` and
+pulls it if missing.
 The manual `podman pull` is therefore optional, but useful before
 `pictl service install` because the systemd unit may start without an
 interactive login. The reference in `PI_IMAGE` must match what you pulled
@@ -426,15 +446,15 @@ Each rootless Podman user has their own image store, so every user who runs
 
 ## Storage and mounts
 
-| What | Default | Where it lives |
+| What | Container mode | Native mode |
 |---|---|---|
-| Pi general workspace | `~/Agentic` | Host directory; used by `pictl` with no args, and by host Pi after `cd ~/Agentic` |
-| pi-web-ui workspace | `~/Agentic` | Host bind mount at the same absolute path |
-| TUI workspace | `pictl`: `PI_TUI_WORKSPACE` (`~/Agentic`); `pictl tui`: current/`DIR` | Same absolute path inside the container |
-| Pi agent dir (config + sessions) | Podman volume `pictl-data` | `/data/pi-agent` (`PI_CODING_AGENT_DIR`) |
-| pi-web-ui state | `pictl-data` | `/data/pi-web` |
-| Container `HOME` | `pictl-data` | `/data/home` (git/npm/ssh config and user tools persist) |
-| Secrets | `~/.config/pictl/container.env` | Passed with `--env-file`, mode 0600 |
+| Pi agent dir (config + sessions) | `/data/pi-agent` in `pictl-data` | `~/.pi/agent` |
+| pi-web-ui state | `/data/pi-web` in `pictl-data` | `~/.pi-web` |
+| Workspace | host `~/Agentic` at the same absolute path | host `~/Agentic` |
+| TUI workspace | `PI_TUI_WORKSPACE` (`~/Agentic`) or current/`DIR` | same |
+| Container `HOME` | `/data/home` in `pictl-data` | host `HOME` |
+| Web port | `8787` | `8788` |
+| Secrets | `~/.config/pictl/container.env` | same file, host env |
 
 Inspect the volume's host path:
 
@@ -449,8 +469,10 @@ PI_DATA_DIR=$HOME/pi-data
 ```
 
 The workspace is deliberately a normal host path, so file managers and host
-tools can access it directly. Only the Pi agent directory, pi-web-ui state, and
-container home use a Podman volume.
+tools can access it directly. Only container mode puts Pi state, pi-web-ui
+state, and HOME in the `pictl-data` volume. Native mode uses `~/.pi/agent` and
+`~/.pi-web` directly. The modes never share these data directories and do not
+migrate sessions between them.
 
 Archive the data volume:
 
@@ -464,7 +486,7 @@ The workspace is a normal host directory; back it up with your usual tools.
 Git identity, SSH keys, and npm configuration belong in `/data/home` and
 survive container recreation.
 
-### SELinux
+### SELinux (container mode)
 
 When SELinux is enforcing (`/sys/fs/selinux/enforce` is `1`), `pictl` appends
 `:z` to bind mounts automatically. The lowercase `z` is a **shared** label, so
@@ -503,10 +525,11 @@ The image runs as a non-root user. `PI_UID` / `PI_GID` are build arguments
   labels). Set them to explicit numbers only if you deliberately use a
   mismatched image.
 
-### Networking
+### Networking (container mode)
 
 The default is `PI_NETWORK=host`: `pi-web-ui` binds `127.0.0.1:8787` on the
-host. `/setup` works and no token is required.
+host. Native mode always binds `127.0.0.1:8788` and ignores `PI_NETWORK`.
+`/setup` works and no token is required.
 
 With `PI_NETWORK=bridge`, `pictl` publishes `PI_WEB_BIND:PI_WEB_PORT` and
 `pi-web-ui` listens on `0.0.0.0` inside the container. It then generates an
@@ -588,7 +611,7 @@ when that file does not exist. Override these variables in
 `pictl build` also accepts `PIP_INDEX_URL` as a legacy alias for
 `UV_INDEX_URL`.
 
-## Installing tools without root
+## Installing tools without root (container mode)
 
 The runtime user `pi` has no `sudo`, and `/usr/local` is owned by root and
 managed by the image. Install extra tools as the user; they persist in the
@@ -640,9 +663,9 @@ For a permanent fix, rebuild and pull the current image.
 
 ## API keys
 
-The default is `~/.config/pictl/container.env` (mode 0600), passed with
-`--env-file`. It is outside the image and Git, and only your rootless Podman
-user can read it. The keys are still visible to processes in the container and
+The default is `~/.config/pictl/container.env` (mode 0600). Container mode
+passes it with `--env-file`; native mode sources it before starting Pi or
+pi-web-ui. It is outside the image and Git, and only your user can read it. The keys are still visible to processes in the container and
 in the container's environment; treat that as a trusted boundary.
 
 For stronger separation, Podman secrets are a reasonable next step:
@@ -678,9 +701,8 @@ or rebuild a downstream image for system packages.
 - The container does not mount the host's `~/.pi/agent`; credentials stay in
   `pictl-data`. Log in once through the Web UI or `pictl shell` + `pi` + `/login`.
 - API keys can be supplied through `~/.config/pictl/container.env` (mode 0600).
-- `PI_NETWORK=host` shares the host network namespace. The default bind is
-  loopback-only. Local model servers on `127.0.0.1` are reachable from the
-  container.
+- `PI_NETWORK=host` (container mode) shares the host network namespace. The
+  default bind is loopback-only; native mode binds host loopback on 8788.
 - TUI mode mounts the selected project directory read-write; the agent can
   modify it.
 - Every container uses `--security-opt=no-new-privileges`; there is no
@@ -692,9 +714,11 @@ or rebuild a downstream image for system packages.
 pi-agent-builder/
 ├── Dockerfile                # base layer: Pi + Python + uv + pi-web-ui
 ├── docker/entrypoint.sh      # default entry point: pi-web-ui
-├── setup.sh                  # install pictl and connect it to an image
-├── bin/pictl                 # container and service launcher
-├── systemd/pictl.service.in  # user unit installed by `pictl service install`
+├── setup.sh                  # install pictl, select mode, prepare environment
+├── scripts/native-setup.sh   # native Node/Pi/pi-web-ui installer
+├── bin/pictl                 # mode-aware launcher
+├── systemd/pictl.service.in         # container unit
+├── systemd/pictl-native.service.in  # native unit
 ├── docs/acr.md               # Aliyun ACR walkthrough
 ├── docs/troubleshooting.md
 └── examples/                 # config.env / container.env examples
@@ -702,10 +726,19 @@ pi-agent-builder/
 
 ## Updating Pi
 
+Container mode:
+
 1. Bump `PI_VERSION` (and `PI_WEB_UI_VERSION` when needed) in the ACR build
    rule or Dockerfile.
 2. Rebuild `pi-agent` once.
 3. Run `pictl update` on the PC.
+
+Native mode:
+
+```bash
+./setup.sh --mode native --upgrade
+pictl update
+```
 
 Downstream images only need to be rebuilt when their own contents change.
 

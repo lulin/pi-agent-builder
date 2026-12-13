@@ -1,7 +1,7 @@
 # Troubleshooting
 
-This document covers the containerized `pictl` path. Native WSL/VM setup is a
-separate task and is not part of this repository yet.
+This document covers both `pictl` modes. Container mode uses rootless Podman;
+native mode runs Pi and pi-web-ui directly on the host (WSL or VM).
 
 ## First checks
 
@@ -16,7 +16,37 @@ podman volume inspect pictl-data
 
 `pictl config` shows the effective settings. A value printed there overrides what you think is in `config.env`: environment variables win for one invocation.
 
-## `podman info` fails / rootless Podman
+## Native mode service
+
+Native mode has no Podman. It expects `pi` and `pi-web-ui` on the host and uses
+port `8788`.
+
+```bash
+pictl config | grep -E 'PICTL_MODE|PI_WEB_PORT'
+pictl service status
+pictl service logs
+journalctl --user -u pictl -n 100 --no-pager
+```
+
+If `pi` or `pi-web-ui` is missing, run:
+
+```bash
+./setup.sh --mode native
+```
+
+If the service is not installed:
+
+```bash
+pictl service install
+```
+
+On WSL, the service requires systemd. Add `[boot] systemd=true` to
+`/etc/wsl.conf`, run `wsl --shutdown` from Windows, and reopen WSL.
+
+Native data paths are `~/.pi/agent` and `~/.pi-web`; they are separate from the
+container volume and are not migrated automatically.
+
+## `podman info` fails / rootless Podman (container mode)
 
 `pictl` refuses to run as root. Check that the current user has subordinate UID/GID ranges:
 
@@ -122,15 +152,16 @@ PI_USERNS=none ./bin/pictl start
 
 With `PI_USERNS=none`, files written into a bind mount may be owned by a subordinate UID. Prefer upgrading Podman.
 
-## Port 8787 is already in use
+## Port 8787 or 8788 is already in use
 
-The default host network binds `127.0.0.1:8787`. Find the process:
+Container mode binds `127.0.0.1:8787`; native mode binds `127.0.0.1:8788`.
+Find the process:
 
 ```bash
 ss -ltnp 'sport = :8787'
 ```
 
-Then change the port:
+Then change the port for the current mode:
 
 ```bash
 PI_WEB_PORT=9000 ./bin/pictl restart
@@ -222,7 +253,15 @@ Do not run `pi update` inside the container: Pi is installed into `/usr/local` w
 ./bin/pictl restart
 ```
 
-For ACR, bump `PI_VERSION` / `PI_WEB_UI_VERSION` in the build rule and rebuild, then `./bin/pictl update`.
+For ACR, bump `PI_VERSION` / `PI_WEB_UI_VERSION` in the build rule and rebuild,
+then `./bin/pictl update`.
+
+In native mode, upgrade Pi/pi-web-ui with the setup helper:
+
+```bash
+./setup.sh --mode native --upgrade
+pictl update                 # refresh/restart the service
+```
 
 ## Image pull is slow or blocked
 
@@ -236,6 +275,14 @@ Use ACR as described in [acr.md](acr.md). If even ACR is slow, build locally onc
 podman rm -f pi-web-ui
 podman volume rm pictl-data      # deletes Pi credentials and UI state
 rm -rf ~/Agentic             # deletes the workspace
+```
+
+Native mode cleanup is separate:
+
+```bash
+./bin/pictl service uninstall
+rm -rf ~/.pi/agent ~/.pi-web
+rm -rf ~/Agentic
 ```
 
 The workspace is a normal directory; remove it only if you do not need its files.

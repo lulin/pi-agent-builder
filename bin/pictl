@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# pictl: manage the Pi Web UI container and one-shot TUI sessions with
-# rootless Podman. Run `pictl help` for usage.
+# pictl: manage the Pi Web UI and one-shot TUI sessions in container or native
+# mode. Run `pictl help` for usage.
 set -euo pipefail
 
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 SCRIPT_DIR="$(cd -- "$(dirname -- "$SCRIPT_PATH")" && pwd)"
 REPO_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 PROGRAM="${0##*/}"
-VERSION="0.6.0"
+VERSION="0.7.0"
 
 CONFIG_DIR="${PICTL_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/pictl}"
 CONFIG_FILE="${PICTL_CONFIG:-$CONFIG_DIR/config.env}"
@@ -37,12 +37,19 @@ unset __name __PICTL_OVERRIDES
 
 : "${PI_IMAGE:=localhost/pi-agent:latest}"
 : "${PI_CONTAINER_NAME:=pi-web-ui}"
-: "${PI_WEB_PORT:=8787}"
+: "${PICTL_MODE:=container}"
+if [ "$PICTL_MODE" = native ]; then
+  : "${PI_WEB_PORT:=8788}"
+else
+  : "${PI_WEB_PORT:=8787}"
+fi
 : "${PI_WEB_HOST:=127.0.0.1}"
 : "${PI_WEB_BIND:=127.0.0.1}"
 : "${PI_NETWORK:=host}"
 : "${PI_WORKSPACE:=$HOME/Agentic}"
 : "${PI_TUI_WORKSPACE:=$HOME/Agentic}"
+: "${PI_NATIVE_AGENT_DIR:=$HOME/.pi/agent}"
+: "${PI_NATIVE_WEB_DATA_DIR:=$HOME/.pi-web}"
 : "${PI_DATA_VOLUME:=pictl-data}"
 : "${PI_SELINUX:=auto}"
 : "${PI_SELINUX_MODE:=z}"
@@ -110,6 +117,10 @@ validate_config() {
   case "$PI_CONTAINER_GID" in
     ''|auto) ;;
     *[!0-9]*) die "PI_CONTAINER_GID must be 'auto' or a number" ;;
+  esac
+  case "$PICTL_MODE" in
+    container|native) ;;
+    *) die "PICTL_MODE must be 'container' or 'native' (got '$PICTL_MODE')" ;;
   esac
 }
 
@@ -260,6 +271,14 @@ resolve_image_ids() {
   printf '%s %s' "$uid" "$gid"
 }
 
+is_native_mode() {
+  [ "$PICTL_MODE" = "native" ]
+}
+
+is_container_mode() {
+  [ "$PICTL_MODE" = "container" ]
+}
+
 build_base_args() {
   local workdir="${1:-/workspace}"
   BASE_ARGS=()
@@ -376,7 +395,7 @@ wait_for_web() {
 
 cmd_help() {
   cat <<'EOF'
-pictl - Pi Web UI container and TUI session manager (rootless Podman)
+pictl - Pi Web UI and TUI manager (container or native mode)
 
 Usage:
   pictl <command> [options]
@@ -385,27 +404,27 @@ Setup:
   init                 Create ~/.config/pictl/config.env and the workspace
   link                 Symlink this script into ~/.local/bin/pictl
   config               Show the effective configuration
-  build [options]      Build the image locally
+  build [options]      Build the image locally (container only)
                        --tag TAG, --no-cache, --platform P, --push
-  pull                 Pull PI_IMAGE from its registry
+  pull                 Pull PI_IMAGE from its registry (container only)
 
 Daily use:
-  start                Start the pi-web-ui container in the background
-  stop                 Stop the container (data is kept)
-  restart              Restart the container or the systemd service
-  update               Pull a new image, then restart
-  status               Show container, service, URL, and data locations
-  logs [-f]            Show container logs (optionally follow)
+  start                Start pi-web-ui (container) or the native service
+  stop                 Stop it (data is kept)
+  restart              Restart the container or native service
+  update               Update by mode: pull image / refresh service
+  status               Show mode, service/container, URL, and data paths
+  logs [-f]            Show container or native service logs
   open                 Open the Web UI in the default browser
   token                Print the generated access token, if any
 
 Interactive:
   (no command)         Open the TUI in PI_TUI_WORKSPACE (default ~/Agentic)
-  shell                Open a bash shell in the running container
-  exec CMD [ARGS...]   Run a command in the running container
-  tui [DIR] [-- ARGS]  Start a one-shot `pi` TUI container in DIR (--rm)
+  shell                Open a shell in the web workspace
+  exec CMD [ARGS...]   Run a command in the web workspace
+  tui [DIR] [-- ARGS]  Start a Pi TUI in DIR (native: host; container: --rm)
 
-Data:
+Data (container only):
   backup [FILE]        Archive the /data volume or directory (stop first)
   restore FILE         Restore a backup made by `backup`
 
@@ -425,7 +444,7 @@ Examples:
 
 Configuration:
   ~/.config/pictl/config.env       wrapper settings and PI_IMAGE
-  ~/.config/pictl/container.env    API keys / proxies passed to the container
+  ~/.config/pictl/container.env    API keys/proxies (container --env-file; native sourced)
   Environment variables override config.env for one command.
 EOF
 }
@@ -436,12 +455,16 @@ cmd_init() {
   ws="$(normalize_path "$PI_WORKSPACE")"
   tui_ws="$(normalize_path "$PI_TUI_WORKSPACE")"
   mkdir -p "$HOME/Agentic" "$ws" "$tui_ws"
+  if is_native_mode; then
+    mkdir -p "$PI_NATIVE_AGENT_DIR" "$PI_NATIVE_WEB_DATA_DIR"
+  fi
 
   if [ -f "$CONFIG_FILE" ]; then
     say "Config already exists: $CONFIG_FILE"
   else
     {
       printf '# pictl configuration. Set PI_IMAGE to your ACR image before pulling.\n'
+      printf 'PICTL_MODE=%q\n' "$PICTL_MODE"
       printf 'PI_IMAGE=%q\n' "$PI_IMAGE"
       printf 'PI_CONTAINER_NAME=%q\n' "$PI_CONTAINER_NAME"
       printf 'PI_WEB_PORT=%q\n' "$PI_WEB_PORT"
@@ -450,6 +473,8 @@ cmd_init() {
       printf 'PI_NETWORK=%q\n' "$PI_NETWORK"
       printf 'PI_WORKSPACE=%q\n' "$ws"
       printf 'PI_TUI_WORKSPACE=%q\n' "$tui_ws"
+      printf 'PI_NATIVE_AGENT_DIR=%q\n' "$PI_NATIVE_AGENT_DIR"
+      printf 'PI_NATIVE_WEB_DATA_DIR=%q\n' "$PI_NATIVE_WEB_DATA_DIR"
       printf 'PI_DATA_VOLUME=%q\n' "$PI_DATA_VOLUME"
       printf '# PI_DATA_DIR=%q\n' "$HOME/pi-data"
       printf 'PI_SELINUX=%q\n' "$PI_SELINUX"
@@ -465,7 +490,7 @@ cmd_init() {
 
   if [ ! -f "$CONTAINER_ENV_FILE" ]; then
     {
-      printf '# Environment variables passed to the container (API keys, proxies).\n'
+      printf '# Environment variables for Pi/pi-web-ui (API keys, proxies).\n'
       printf '# Example: ANTHROPIC_API_KEY=sk-...\n'
       printf '# Keep this file private (mode 0600).\n'
     } > "$CONTAINER_ENV_FILE"
@@ -476,11 +501,17 @@ cmd_init() {
 
   say ""
   info "Next steps"
-  say "  1. Edit $CONFIG_FILE and set PI_IMAGE to your ACR image,"
-  say "     or keep the default and build locally with: $PROGRAM build"
-  say "  2. Run: $PROGRAM pull   (or $PROGRAM build)"
-  say "  3. Run: $PROGRAM start"
-  say "  4. Optional: $PROGRAM service install"
+  if is_native_mode; then
+    say "  1. Run: $PROGRAM service install   (systemd user unit)"
+    say "  2. Run: $PROGRAM                   (TUI in $PI_TUI_WORKSPACE)"
+    say "  3. Web UI: $(web_url)"
+  else
+    say "  1. Edit $CONFIG_FILE and set PI_IMAGE to your ACR image,"
+    say "     or keep the default and build locally with: $PROGRAM build"
+    say "  2. Run: $PROGRAM pull   (or $PROGRAM build)"
+    say "  3. Run: $PROGRAM start"
+    say "  4. Optional: $PROGRAM service install"
+  fi
 }
 
 cmd_link() {
@@ -500,6 +531,7 @@ cmd_link() {
 cmd_config() {
   printf 'config file:        %s\n' "$CONFIG_FILE"
   printf 'container env file: %s\n' "$CONTAINER_ENV_FILE"
+  printf 'PICTL_MODE:         %s\n' "$PICTL_MODE"
   printf 'PI_IMAGE:           %s\n' "$PI_IMAGE"
   printf 'PI_CONTAINER_NAME:  %s\n' "$PI_CONTAINER_NAME"
   printf 'PI_NETWORK:         %s\n' "$PI_NETWORK"
@@ -508,6 +540,10 @@ cmd_config() {
   printf 'PI_WEB_PORT:        %s\n' "$PI_WEB_PORT"
   printf 'PI_WORKSPACE:       %s\n' "$PI_WORKSPACE"
   printf 'PI_TUI_WORKSPACE:   %s\n' "$PI_TUI_WORKSPACE"
+  if is_native_mode; then
+    printf 'PI_NATIVE_AGENT_DIR:    %s\n' "$PI_NATIVE_AGENT_DIR"
+    printf 'PI_NATIVE_WEB_DATA_DIR: %s\n' "$PI_NATIVE_WEB_DATA_DIR"
+  fi
   if [ -n "${PI_DATA_DIR:-}" ]; then
     printf 'PI_DATA_DIR:        %s\n' "$PI_DATA_DIR"
   else
@@ -521,6 +557,7 @@ cmd_config() {
 }
 
 cmd_build() {
+  is_native_mode && die "build is container-only; native mode uses the host Pi installation"
   require_podman
   [ -f "$REPO_DIR/Dockerfile" ] \
     || die "Dockerfile not found next to this script; run 'pictl build' from the repository"
@@ -597,6 +634,7 @@ cmd_build() {
 }
 
 cmd_pull() {
+  is_native_mode && die "pull is container-only; native mode uses the host Pi installation"
   require_podman
   case "$PI_IMAGE" in
     localhost/*) die "PI_IMAGE is a local image; run '$PROGRAM build' instead" ;;
@@ -604,7 +642,188 @@ cmd_pull() {
   "$PODMAN" pull "$PI_IMAGE"
 }
 
+load_native_env() {
+  [ -f "$CONTAINER_ENV_FILE" ] || return 0
+  set -a
+  # shellcheck disable=SC1090
+  . "$CONTAINER_ENV_FILE"
+  set +a
+}
+
+wait_for_http() {
+  command -v curl >/dev/null 2>&1 || { sleep 2; return 0; }
+  local url
+  local i
+  url="$(web_url)"
+  for i in $(seq 1 60); do
+    if curl -s -o /dev/null --max-time 2 "$url/" 2>/dev/null; then
+      return 0
+    fi
+    sleep 1
+  done
+  warn "pi-web-ui did not become ready at $url within 60s"
+  return 1
+}
+
+linux_command_path() {
+  local name="$1" p
+  for p in "$HOME/.local/bin/$name" "/usr/local/bin/$name" "/usr/bin/$name" "/bin/$name"; do
+    if [ -x "$p" ]; then
+      printf '%s\n' "$p"
+      return 0
+    fi
+  done
+  p="$(command -v "$name" 2>/dev/null || true)"
+  case "$p" in
+    ""|/mnt/*) return 1 ;;
+  esac
+  printf '%s\n' "$p"
+}
+
+require_native() {
+  linux_command_path pi >/dev/null 2>&1 || die "pi not found; run setup.sh --mode native"
+  linux_command_path pi-web-ui >/dev/null 2>&1 || die "pi-web-ui not found; run setup.sh --mode native"
+}
+
+cmd_native_run() {
+  local ws web_ui
+  require_native
+  web_ui="$(linux_command_path pi-web-ui)"
+  load_native_env
+  ws="$(workspace_path)"
+  mkdir -p "$PI_NATIVE_AGENT_DIR" "$PI_NATIVE_WEB_DATA_DIR"
+  export PI_CODING_AGENT_DIR="$PI_NATIVE_AGENT_DIR"
+  export PI_WEB_DATA_DIR="$PI_NATIVE_WEB_DATA_DIR"
+  exec "$web_ui" \
+    --no-browser \
+    --host "$PI_WEB_HOST" \
+    --port "$PI_WEB_PORT" \
+    --cwd "$ws" \
+    --data-dir "$PI_NATIVE_WEB_DATA_DIR"
+}
+
+cmd_native_start() {
+  require_systemd_user
+  service_is_installed || die "service is not installed; run '$PROGRAM service install'"
+  if service_is_active; then
+    say "Already running at $(web_url)"
+    return 0
+  fi
+  systemctl --user reset-failed "$SERVICE_NAME" 2>/dev/null || true
+  systemctl --user start "$SERVICE_NAME"
+  wait_for_http || die "the service started but the web UI is not ready; run '$PROGRAM service logs'"
+  info "Pi Web UI is running at $(web_url)"
+}
+
+cmd_native_stop() {
+  require_systemd_user
+  if service_is_active; then
+    systemctl --user stop "$SERVICE_NAME"
+    say "Stopped $SERVICE_NAME"
+  else
+    say "Not running"
+  fi
+}
+
+cmd_native_restart() {
+  require_systemd_user
+  service_is_installed || die "service is not installed; run '$PROGRAM service install'"
+  systemctl --user reset-failed "$SERVICE_NAME" 2>/dev/null || true
+  systemctl --user restart "$SERVICE_NAME"
+  wait_for_http || die "the service restarted but the web UI is not ready"
+  say "Restarted $SERVICE_NAME"
+}
+
+cmd_native_status() {
+  local unit_state="not installed"
+  local code=""
+  local url
+  url="$(web_url)"
+  if service_is_installed; then
+    if service_is_active; then
+      unit_state="active"
+    elif service_is_failed; then
+      unit_state="failed"
+    else
+      unit_state="inactive"
+    fi
+  fi
+  if command -v curl >/dev/null 2>&1 && service_is_active; then
+    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$url/" 2>/dev/null || true)"
+  fi
+  printf 'Mode:         native\n'
+  printf 'URL:          %s\n' "$url"
+  printf 'HTTP:         %s\n' "${code:-n/a}"
+  printf 'Service:      %s (%s)\n' "$unit_state" "$SERVICE_NAME"
+  printf 'Workspace:    %s\n' "$PI_WORKSPACE"
+  printf 'Agent dir:    %s\n' "$PI_NATIVE_AGENT_DIR"
+  printf 'Web data:     %s\n' "$PI_NATIVE_WEB_DATA_DIR"
+  printf 'Config:       %s\n' "$CONFIG_FILE"
+  if [ "$unit_state" != "active" ]; then
+    printf 'Hint:         %s service install\n' "$PROGRAM"
+  fi
+}
+
+cmd_native_logs() {
+  local follow=0
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      -f|--follow) follow=1 ;;
+      *) die "usage: $PROGRAM logs [-f]" ;;
+    esac
+  done
+  require_systemd_user
+  if [ "$follow" = 1 ]; then
+    exec journalctl --user -u "$SERVICE_NAME" -f
+  else
+    journalctl --user -u "$SERVICE_NAME" --no-pager -n "$PI_LOG_TAIL"
+  fi
+}
+
+cmd_native_shell() {
+  load_native_env
+  cd "$(workspace_path)" || die "cannot enter workspace"
+  exec "${SHELL:-bash}" -l
+}
+
+cmd_native_exec() {
+  [ "$#" -gt 0 ] || die "usage: $PROGRAM exec CMD [ARGS...]"
+  load_native_env
+  cd "$(workspace_path)" || die "cannot enter workspace"
+  exec "$@"
+}
+
+cmd_native_tui() {
+  local dir="$PWD"
+  if [ "$#" -gt 0 ] && [ "$1" != "--" ]; then
+    case "$1" in
+      -*) ;;
+      *) dir="$1"; shift ;;
+    esac
+  fi
+  if [ "${1:-}" = "--" ]; then
+    shift
+  fi
+  [ -d "$dir" ] || die "not a directory: $dir"
+  dir="$(cd -- "$dir" && pwd)"
+  local pi_bin
+  pi_bin="$(linux_command_path pi)" || die "pi not found; run setup.sh --mode native"
+  load_native_env
+  export PI_CODING_AGENT_DIR="$PI_NATIVE_AGENT_DIR"
+  cd "$dir" || die "cannot enter $dir"
+  exec "$pi_bin" "$@"
+}
+
+cmd_native_token() {
+  say "No token in native mode (loopback only)."
+}
+
 cmd_run() {
+  if is_native_mode; then
+    cmd_native_run
+    return 0
+  fi
   require_podman
   ensure_image
   build_web_args
@@ -620,6 +839,10 @@ cmd_run() {
 }
 
 cmd_start() {
+  if is_native_mode; then
+    cmd_native_start
+    return 0
+  fi
   require_podman
   if service_is_active; then
     die "the systemd service is active; use '$PROGRAM restart' instead"
@@ -657,6 +880,10 @@ cmd_start() {
 }
 
 cmd_stop() {
+  if is_native_mode; then
+    cmd_native_stop
+    return 0
+  fi
   require_podman
   if service_is_active; then
     systemctl --user stop "$SERVICE_NAME"
@@ -672,6 +899,10 @@ cmd_stop() {
 }
 
 cmd_restart() {
+  if is_native_mode; then
+    cmd_native_restart
+    return 0
+  fi
   require_podman
   if service_is_active; then
     systemctl --user restart "$SERVICE_NAME"
@@ -745,6 +976,7 @@ migrate_config() {
 
 cmd_update() {
   local image="$PI_IMAGE"
+  local image_set=0
   local migrate=0
   local service_mode="auto"
 
@@ -753,6 +985,7 @@ cmd_update() {
       --image)
         [ "$#" -ge 2 ] || die "--image needs a value"
         image="$2"
+        image_set=1
         shift 2
         ;;
       --migrate)
@@ -771,8 +1004,21 @@ cmd_update() {
         shift
         ;;
       -h|--help)
-        cat <<'PICTL_USAGE'
-Usage: pictl update [options]
+        if is_native_mode; then
+          cat <<'PICTL_USAGE'
+Usage: pictl update [options]          (native mode)
+
+Refresh or restart the native systemd user service.
+
+Options:
+  --migrate         Migrate legacy config defaults
+  --service         Install the systemd unit even if it is not installed
+  --no-service      Do not refresh/restart the service
+  --pull            Accepted for compatibility; does nothing in native mode
+PICTL_USAGE
+        else
+          cat <<'PICTL_USAGE'
+Usage: pictl update [options]          (container mode)
 
 Pull the configured image and apply it.
 
@@ -783,6 +1029,7 @@ Options:
   --no-service      Pull only; do not restart a container or service
   --pull            Accepted for setup.sh compatibility (update always pulls)
 PICTL_USAGE
+        fi
         return 0
         ;;
       *)
@@ -794,6 +1041,9 @@ PICTL_USAGE
   case "$image" in
     *[!A-Za-z0-9._/:@-]*) die "invalid image reference: $image" ;;
   esac
+  if is_native_mode && [ "$image_set" = 1 ]; then
+    die "--image is container-only in native mode"
+  fi
 
   if [ "$image" != "$PI_IMAGE" ]; then
     update_config_value PI_IMAGE "$image"
@@ -803,6 +1053,19 @@ PICTL_USAGE
 
   if [ "$migrate" = 1 ]; then
     migrate_config
+  fi
+
+  if is_native_mode; then
+    if [ "$service_mode" = "none" ]; then
+      say "Native update skipped the service refresh (--no-service)."
+      return 0
+    fi
+    if [ "$service_mode" = "force" ] || service_is_installed; then
+      service_install
+    else
+      die "service is not installed; run '$PROGRAM service install' or setup.sh --mode native --upgrade for a version upgrade"
+    fi
+    return 0
   fi
 
   require_podman
@@ -825,6 +1088,10 @@ PICTL_USAGE
 }
 
 cmd_status() {
+  if is_native_mode; then
+    cmd_native_status
+    return 0
+  fi
   require_podman
   local state="missing"
   local id=""
@@ -876,6 +1143,10 @@ cmd_status() {
 }
 
 cmd_logs() {
+  if is_native_mode; then
+    cmd_native_logs "$@"
+    return 0
+  fi
   require_podman
   local follow=0
   local arg
@@ -894,6 +1165,10 @@ cmd_logs() {
 }
 
 cmd_shell() {
+  if is_native_mode; then
+    cmd_native_shell
+    return 0
+  fi
   require_podman
   container_running || die "container is not running; run '$PROGRAM start'"
   local tty=(-i)
@@ -905,6 +1180,10 @@ cmd_shell() {
 
 cmd_exec() {
   [ "$#" -gt 0 ] || die "usage: $PROGRAM exec CMD [ARGS...]"
+  if is_native_mode; then
+    cmd_native_exec "$@"
+    return 0
+  fi
   require_podman
   container_running || die "container is not running; run '$PROGRAM start'"
   local tty=(-i)
@@ -915,6 +1194,10 @@ cmd_exec() {
 }
 
 cmd_tui() {
+  if is_native_mode; then
+    cmd_native_tui "$@"
+    return 0
+  fi
   local dir="$PWD"
   require_podman
   if [ "$#" -gt 0 ] && [ "$1" != "--" ]; then
@@ -950,6 +1233,10 @@ cmd_tui() {
 }
 
 cmd_token() {
+  if is_native_mode; then
+    cmd_native_token
+    return 0
+  fi
   local token
   require_podman
   container_running || die "container is not running"
@@ -975,6 +1262,7 @@ cmd_open() {
 }
 
 cmd_backup() {
+  is_native_mode && die "backup is container-only; copy ~/.pi/agent and ~/.pi-web directly"
   local file="${1:-pictl-data-$(date +%Y%m%d-%H%M%S).tar}"
   local dir
   require_podman
@@ -997,6 +1285,7 @@ cmd_backup() {
 }
 
 cmd_restore() {
+  is_native_mode && die "restore is container-only; restore ~/.pi/agent and ~/.pi-web directly"
   local file="${1:-}"
   local dir
   [ -n "$file" ] || die "usage: $PROGRAM restore FILE"
@@ -1022,7 +1311,39 @@ cmd_restore() {
 }
 
 service_unit_template() {
-  local template_file="$REPO_DIR/systemd/pictl.service.in"
+  local template_file
+  if is_native_mode; then
+    template_file="$REPO_DIR/systemd/pictl-native.service.in"
+    if [ -f "$template_file" ]; then
+      cat "$template_file"
+      return 0
+    fi
+    cat <<'EOF'
+[Unit]
+Description=Pictl - Pi Web UI (native)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=simple
+Environment=HOME=%h
+Environment=PICTL_MODE=native
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart="@PICTL@" run
+Restart=on-failure
+RestartSec=10
+TimeoutStartSec=300
+TimeoutStopSec=30
+KillMode=mixed
+
+[Install]
+WantedBy=default.target
+EOF
+    return 0
+  fi
+  template_file="$REPO_DIR/systemd/pictl.service.in"
   if [ -f "$template_file" ]; then
     cat "$template_file"
     return 0
@@ -1056,7 +1377,9 @@ service_install() {
   local unit
   local template
   unit="$(service_unit_path)"
-  require_podman
+  if is_container_mode; then
+    require_podman
+  fi
   require_systemd_user
 
   mkdir -p "$SYSTEMD_USER_DIR"
@@ -1065,7 +1388,7 @@ service_install() {
   printf '%s\n' "$template" > "$unit"
 
   systemctl --user daemon-reload
-  if ! service_is_active && container_running; then
+  if is_container_mode && ! service_is_active && container_running; then
     "$PODMAN" stop --time 20 "$PI_CONTAINER_NAME" >/dev/null 2>&1 || true
   fi
   systemctl --user enable "$SERVICE_NAME"
@@ -1076,18 +1399,26 @@ service_install() {
   say "Status: systemctl --user status $SERVICE_NAME"
   say "Logs:   journalctl --user -u $SERVICE_NAME -f"
   say "Optional: loginctl enable-linger ${USER:-$(id -un)}  # start without an interactive login"
-  wait_for_web || warn "the service started but the web UI is not ready yet; check the logs"
+  if is_native_mode; then
+    wait_for_http || warn "the service started but the web UI is not ready yet; check the logs"
+  else
+    wait_for_web || warn "the service started but the web UI is not ready yet; check the logs"
+  fi
 }
 
 service_uninstall() {
   require_systemd_user
   systemctl --user disable --now "$SERVICE_NAME" 2>/dev/null || true
-  if command -v "$PODMAN" >/dev/null 2>&1 && container_running; then
+  if is_container_mode && command -v "$PODMAN" >/dev/null 2>&1 && container_running; then
     "$PODMAN" stop --time 20 "$PI_CONTAINER_NAME" >/dev/null 2>&1 || true
   fi
   rm -f "$(service_unit_path)"
   systemctl --user daemon-reload
-  say "Removed $SERVICE_NAME (the data volume and workspace were kept)"
+  if is_native_mode; then
+    say "Removed $SERVICE_NAME (native Pi data in $PI_NATIVE_AGENT_DIR and $PI_NATIVE_WEB_DATA_DIR was kept)"
+  else
+    say "Removed $SERVICE_NAME (the data volume and workspace were kept)"
+  fi
 }
 
 service_status() {

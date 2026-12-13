@@ -1,12 +1,15 @@
 #!/bin/sh
-# setup.sh - install pictl and connect it to a Pi agent image.
+# setup.sh - install pictl and prepare container or native mode.
 #
 # Run from a clone:
-#   ./setup.sh --image registry.cn-hangzhou.aliyuncs.com/<ns>/pi-agent:latest
+#   ./setup.sh --mode container --image registry.cn-hangzhou.aliyuncs.com/<ns>/pi-agent:latest
+#   ./setup.sh --mode native
 #
 # Or through a pipe:
 #   curl -fsSL https://raw.githubusercontent.com/lulin/pi-agent-builder/main/setup.sh \
-#     | sh -s -- --image registry.cn-hangzhou.aliyuncs.com/<ns>/pi-agent:latest
+#     | sh -s -- --mode container --image registry.cn-hangzhou.aliyuncs.com/<ns>/pi-agent:latest
+#   curl -fsSL https://raw.githubusercontent.com/lulin/pi-agent-builder/main/setup.sh \
+#     | sh -s -- --mode native
 set -eu
 
 HOME="${HOME:-}"
@@ -23,16 +26,17 @@ OPT_SOURCE_IMAGE=""
 OPT_PULL=0
 OPT_BUILD=0
 OPT_NO_PULL=0
-OPT_SERVICE=0
 OPT_YES=0
 OPT_MIGRATE=0
+OPT_MODE=auto
+OPT_UPGRADE=0
 
 say() { printf '%s\n' "$*" >&2; }
 die() { say "$PROGRAM: $*"; exit 1; }
 
 usage() {
   cat <<'USAGE'
-setup.sh - install pictl and connect it to a Pi agent image
+setup.sh - install pictl and prepare container or native mode
 
 Usage:
   ./setup.sh [options]
@@ -44,7 +48,8 @@ Options:
   --pull                Pull/refresh the exact image (also when present)
   --build               Build the image locally if missing (requires repo)
   --no-pull             Never pull; print instructions instead
-  --service             Install and start the systemd user unit
+  --mode MODE           auto | container | native (default: auto)
+  --upgrade             Native only: upgrade Pi and pi-web-ui
   --yes, -y             Non-interactive; pull a missing image
   --migrate             Migrate legacy config defaults from older setups
   --bin-dir DIR         Install directory (default ~/.local/bin)
@@ -53,10 +58,11 @@ Options:
   --pictl-url URL       Full URL to bin/pictl
   -h, --help            Show this help
 
-The script installs pictl to ~/.local/bin, creates ~/.config/pictl if needed,
-and checks whether PI_IMAGE exists locally. If it is missing, it offers a pull
-(ACR) or a local build (when the repository is available). If a local image has
-the same repository but a different tag, it offers to tag it to PI_IMAGE.
+The script installs pictl to ~/.local/bin, selects container or native mode,
+creates ~/.config/pictl if needed, and prepares the selected environment.
+Container mode checks PI_IMAGE and offers a pull or local build. Native mode
+installs Node.js (if needed), Pi, pi-web-ui and its build tools, but not
+Podman/uv/Rust/Go.
 USAGE
 }
 
@@ -75,9 +81,14 @@ while [ "$#" -gt 0 ]; do
     --pull) OPT_PULL=1; shift ;;
     --build) OPT_BUILD=1; shift ;;
     --no-pull) OPT_NO_PULL=1; shift ;;
-    --service) OPT_SERVICE=1; shift ;;
     --yes|-y) OPT_YES=1; shift ;;
     --migrate) OPT_MIGRATE=1; shift ;;
+    --mode)
+      [ "$#" -ge 2 ] || die "--mode needs a value (auto|container|native)"
+      OPT_MODE="$2"
+      shift 2
+      ;;
+    --upgrade) OPT_UPGRADE=1; shift ;;
     --bin-dir)
       [ "$#" -ge 2 ] || die "--bin-dir needs a value"
       BIN_DIR="$2"
@@ -118,6 +129,80 @@ case "$BIN_DIR" in
   "~/"*) BIN_DIR="$HOME/${BIN_DIR#\~/}" ;;
 esac
 
+is_wsl() {
+  [ -n "${WSL_DISTRO_NAME:-}" ] && return 0
+  grep -qiE '(microsoft|wsl)' /proc/version 2>/dev/null && return 0
+  command -v systemd-detect-virt >/dev/null 2>&1 || return 1
+  systemd-detect-virt 2>/dev/null | grep -qE '^(wsl|microsoft)$'
+}
+
+is_container() {
+  [ -f /.dockerenv ] && return 0
+  [ -f /run/.containerenv ] && return 0
+  command -v systemd-detect-virt >/dev/null 2>&1 && systemd-detect-virt --container 2>/dev/null | grep -qvE '^(none|)$'
+}
+
+is_vm() {
+  virt=""
+  dmi=""
+  if command -v systemd-detect-virt >/dev/null 2>&1; then
+    virt="$(systemd-detect-virt --vm 2>/dev/null || true)"
+    case "$virt" in
+      ""|none) ;;
+      *) MODE_DETAIL="$virt"; return 0 ;;
+    esac
+  fi
+  dmi="$(cat /sys/class/dmi/id/sys_vendor /sys/class/dmi/id/product_name 2>/dev/null | tr '\n' ' ' | tr '[:upper:]' '[:lower:]')"
+  case "$dmi" in
+    *virtualbox*|*vmware*|*kvm*|*qemu*|*xen*|*bochs*|*parallels*|*hyper-v*|*virtual*)
+      MODE_DETAIL="dmi"
+      return 0
+      ;;
+  esac
+  return 1
+}
+
+case "$OPT_MODE" in
+  auto|container|native) ;;
+  *) die "unknown --mode value '$OPT_MODE' (expected auto, container, or native)" ;;
+esac
+
+MODE="$OPT_MODE"
+MODE_DETAIL=""
+if [ "$MODE" = auto ]; then
+  if is_wsl; then
+    MODE=native
+    MODE_DETAIL="WSL"
+  elif is_container; then
+    die "setup.sh must run on the host or WSL, not inside a container"
+  elif is_vm; then
+    MODE=native
+    MODE_DETAIL="${MODE_DETAIL:-VM}"
+  else
+    MODE=container
+    MODE_DETAIL="bare metal"
+  fi
+fi
+MODE_PORT=8787
+if [ "$MODE" = native ]; then
+  MODE_PORT=8788
+fi
+MODELABEL="native"
+[ "$MODE" = container ] && MODELABEL="container"
+say "Mode: $MODELABEL${MODE_DETAIL:+ ($MODE_DETAIL)}"
+
+if [ "$MODE" = container ] && [ "$OPT_UPGRADE" = 1 ]; then
+  warn "--upgrade is native-only; use --pull to refresh the container image."
+fi
+
+if [ "$MODE" = native ]; then
+  [ -z "$OPT_IMAGE" ] || die "--image is container-only"
+  [ -z "$OPT_SOURCE_IMAGE" ] || die "--source-image is container-only"
+  [ "$OPT_PULL" = 0 ] || die "--pull is container-only"
+  [ "$OPT_BUILD" = 0 ] || die "--build is container-only"
+  [ "$OPT_NO_PULL" = 0 ] || die "--no-pull is container-only"
+fi
+
 if [ -z "$PICTL_URL" ]; then
   PICTL_URL="https://raw.githubusercontent.com/${PICTL_REPO}/${PICTL_REF}/bin/pictl"
 fi
@@ -157,12 +242,16 @@ confirm() {
 
 TMP=""
 INSTALL_TMP=""
+NATIVE_TMP=""
 cleanup() {
   if [ -n "$TMP" ]; then
     rm -f "$TMP"
   fi
   if [ -n "$INSTALL_TMP" ]; then
     rm -f "$INSTALL_TMP"
+  fi
+  if [ -n "$NATIVE_TMP" ]; then
+    rm -f "$NATIVE_TMP"
   fi
   return 0
 }
@@ -240,7 +329,11 @@ fi
 
 say "pictl installed at $BIN_DIR/pictl"
 
-"$BIN_DIR/pictl" init
+PICTL_MODE="$MODE" \
+PI_WEB_PORT="$MODE_PORT" \
+PI_WORKSPACE="$HOME/Agentic" \
+PI_TUI_WORKSPACE="$HOME/Agentic" \
+"$BIN_DIR/pictl" init >/dev/null
 
 read_config_value() {
   key="$1"
@@ -367,6 +460,60 @@ if [ "$OPT_MIGRATE" = 1 ]; then
   migrate_config
 else
   warn_legacy_config
+fi
+
+old_mode="$(read_config_value PICTL_MODE)"
+[ -n "$old_mode" ] || old_mode=container
+if [ "$old_mode" != "$MODE" ]; then
+  say "Switching mode from $old_mode to $MODE; stopping any existing pictl service."
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user stop pictl 2>/dev/null || true
+    systemctl --user disable pictl 2>/dev/null || true
+  fi
+  if command -v podman >/dev/null 2>&1; then
+    podman stop pi-web-ui 2>/dev/null || true
+  fi
+fi
+
+update_config_value PICTL_MODE "$MODE"
+update_config_value PI_WEB_PORT "$MODE_PORT"
+update_config_value PI_WORKSPACE "$HOME/Agentic"
+update_config_value PI_TUI_WORKSPACE "$HOME/Agentic"
+
+if [ "$MODE" = native ]; then
+  update_config_value PI_WEB_HOST "127.0.0.1"
+  update_config_value PI_WEB_BIND "127.0.0.1"
+  update_config_value PI_NATIVE_AGENT_DIR "$HOME/.pi/agent"
+  update_config_value PI_NATIVE_WEB_DATA_DIR "$HOME/.pi-web"
+  mkdir -p "$HOME/Agentic" "$HOME/.pi/agent" "$HOME/.pi-web"
+
+  helper=""
+  if [ -n "$SCRIPT_DIR" ] && [ -f "$SCRIPT_DIR/scripts/native-setup.sh" ]; then
+    helper="$SCRIPT_DIR/scripts/native-setup.sh"
+  else
+    helper="$(mktemp "${TMPDIR:-/tmp}/pictl-native-setup.XXXXXX")"
+    NATIVE_TMP="$helper"
+    if command -v curl >/dev/null 2>&1; then
+      curl -fsSL "https://raw.githubusercontent.com/${PICTL_REPO}/${PICTL_REF}/scripts/native-setup.sh" -o "$helper" || die "failed to download native-setup.sh"
+    elif command -v wget >/dev/null 2>&1; then
+      wget -qO "$helper" "https://raw.githubusercontent.com/${PICTL_REPO}/${PICTL_REF}/scripts/native-setup.sh" || die "failed to download native-setup.sh"
+    else
+      die "native setup requires curl or wget, or a repository clone"
+    fi
+  fi
+
+  if [ "$OPT_UPGRADE" = 1 ]; then
+    bash "$helper" --upgrade
+  else
+    bash "$helper"
+  fi
+
+  say ""
+  say "Native mode is ready."
+  say "Next: $BIN_DIR/pictl service install"
+  say "Then: $BIN_DIR/pictl  (TUI in $HOME/Agentic)"
+  say "Web UI: http://127.0.0.1:$MODE_PORT"
+  exit 0
 fi
 
 say "Expected image: $IMAGE"
@@ -522,15 +669,11 @@ fi
 image_exists "$IMAGE" || die "image is still missing: $IMAGE"
 say "Image is ready: $IMAGE"
 
-if [ "$OPT_SERVICE" = 1 ]; then
-  "$BIN_DIR/pictl" service install
-else
-  say ""
-  say "Next steps:"
-  say "  $BIN_DIR/pictl start"
-  say "  $BIN_DIR/pictl status"
-  say "  $BIN_DIR/pictl service install   # optional: start at login"
-fi
+say ""
+say "Next steps:"
+say "  $BIN_DIR/pictl service install   # start pi-web-ui at login"
+say "  $BIN_DIR/pictl start"
+say "  $BIN_DIR/pictl status"
 
 say ""
 say "Launcher: $BIN_DIR/pictl"

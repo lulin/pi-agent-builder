@@ -154,7 +154,7 @@ The easiest path is the setup script, which installs `pictl` and checks/pulls
 the image:
 
 ```bash
-./setup.sh --image registry.cn-hangzhou.aliyuncs.com/your-namespace/pi-agent:latest
+./setup.sh --mode container --image registry.cn-hangzhou.aliyuncs.com/your-namespace/pi-agent:latest
 ```
 
 Manual equivalent: set the image in `~/.config/pictl/config.env`, then pull and
