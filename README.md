@@ -1,90 +1,346 @@
-# pi-agent image builder
+# pi-agent-builder
 
-Builds the **pi-agent** container image — the complete Pi
-([pi.dev](https://pi.dev/)) harness: the vanilla agent plus baked-in
-extensions and runtime mirror configuration — and publishes it to Alibaba
-Cloud ACR via the ACR builder service.
+Builds the **Pi agent base image**: the complete Pi harness plus the
+frequently used base tooling that downstream images should not rebuild.
 
-Top of the per-image chain split out of the archived
-[pi-agent-image](https://github.com/lulin/pi-agent-image) project:
+This repository replaces the old three-image chain:
 
+```text
+old:  deven  ->  pi-vanilla  ->  pi-agent (patch layer, this repo)
+new:  pi-agent (Pi + Python + uv + pi-web-ui)  ->  downstream images
 ```
-deven  ->  pi-vanilla  ->  pi-agent
-                        (this repo)
+
+The base is built with the official plain-Docker recipe from
+[`docs.pi.dev/latest/containerization`](https://docs.pi.dev/latest/containerization):
+
+```dockerfile
+FROM node:24-bookworm-slim
+RUN npm install -g --ignore-scripts @earendil-works/pi-coding-agent
 ```
+
+On top of that we add Python, `uv`, `pi-web-ui`, useful CLI tools, and an
+unprivileged runtime user. Pi itself only needs to be updated in this
+repository now; downstream images inherit it with `FROM`.
 
 ## What is in the image
 
-| Layer | Contents |
-|-|-|
-| Pi extensions | `pi install` of every spec in `PI_PACKAGES` (npm:/git:/URL), stored in the image under `/root/.pi/agent` |
-| Patch | runtime mirror configuration written into the image (table below) |
-| inherited | vanilla pi from [`pi-vanilla`](../pi-vanilla); toolchain from [`deven`](../deven) |
+| Component | Source | Notes |
+|---|---|---|
+| Node.js | `node:24-bookworm-slim` | Pi requires >= 22.19 |
+| Python | `python:3.15-slim-bookworm` | Latest stable at build time; override with `PYTHON_IMAGE` |
+| uv | PyPI, pinned by `UV_VERSION` | Uses the bundled Python by default |
+| Pi | `@earendil-works/pi-coding-agent` | Official install method, pinned by `PI_VERSION` |
+| pi-web-ui | npm, pinned by `PI_WEB_UI_VERSION` | Default container entry point |
+| Tools | git, curl, jq, ripgrep, ssh, build-essential, vim, rsync | Enough for normal agent work |
 
-Patch layer files (all system-wide, applied in the final image — they do not
-affect this build):
+Not included on purpose: Go, Rust, Node.js alternatives, Pi extensions, and
+project-specific tools. Put those in downstream images. This keeps the base
+small and makes Pi upgrades a single ACR build.
 
-| Target | File | Values (`*_MIRROR` build args) |
-|-|-|-|
-| apt | `/etc/apt/sources.list.d/*.sources` | `APT_MIRROR`: ustc (default) / tuna / none |
-| npm | global npmrc (`/usr/local/etc/npmrc`) | `NPM_MIRROR`: npmmirror (default) / none — applied *before* the extensions layer so `pi install npm:...` uses it too |
-| PyPI (uv) | `/etc/uv/uv.toml` | `PIP_MIRROR`: ustc (default) / tuna / none |
-| Cargo | `/opt/cargo/config.toml` | `CARGO_MIRROR`: ustc (default) / tuna / none |
+## Quick start
 
-Per-run override without rebuilding, e.g.:
-`docker run -e UV_DEFAULT_INDEX=https://pypi.org/simple ...`
+### 1. Build through Aliyun ACR
+
+Push this repository to GitHub. In ACR, create a repository such as
+`pi-agent` and add a build rule:
+
+| Setting | Value |
+|---|---|
+| Branch | `main` (or your release branch) |
+| Dockerfile path | `Dockerfile` |
+| Build context | `/` |
+| Image tag | `latest` |
+| Trigger | On push |
+
+See [docs/acr.md](docs/acr.md) for the full ACR walkthrough, build args, and
+base-image mirroring.
+
+Then on the Linux PC:
+
+```bash
+podman login registry.cn-hangzhou.aliyuncs.com
+./bin/pictl init
+```
+
+Edit `~/.config/pictl/config.env`:
+
+```bash
+PI_IMAGE=registry.cn-hangzhou.aliyuncs.com/your-namespace/pi-agent:latest
+```
+
+Then:
+
+```bash
+./bin/pictl pull
+./bin/pictl start
+./bin/pictl open          # http://127.0.0.1:8787
+./bin/pictl service install
+```
+
+`pictl service install` creates the systemd **user** unit `pictl.service` and
+starts it at every desktop login. The container data lives in the Podman volume
+`pictl-data`; the workspace defaults to `~/pi-workspace`.
+
+### 2. Or build locally first
+
+```bash
+./bin/pictl build         # tags localhost/pi-agent:latest
+./bin/pictl start
+```
+
+The wrapper still works with a locally built image; `pictl pull` is skipped
+because `PI_IMAGE` points at `localhost/pi-agent:latest`.
+
+### 3. Host / WSL without the container
+
+`bootstrap.sh` is for Linux hosts and WSL, where Pi runs directly:
+
+```bash
+./bootstrap.sh              # optional: --with-web-ui
+cd /path/to/project
+pi
+```
+
+Optional browser UI on the host:
+
+```bash
+pi-web-ui --cwd ~/pi-workspace --no-browser
+# http://127.0.0.1:8787
+```
+
+On WSL, enable systemd in `/etc/wsl.conf` before using background services:
+
+```ini
+[boot]
+systemd=true
+```
+
+Then run `wsl --shutdown` from Windows and reopen WSL.
+
+## The `pictl` launcher
+
+`pictl` is the command wrapper for the container. It uses rootless Podman, maps
+your host user to UID/GID 1000, handles SELinux labels, and supervises the
+`pi-web-ui` process.
+
+```text
+pictl init                 create ~/.config/pictl/ and ~/pi-workspace
+pictl link                 symlink this script to ~/.local/bin/pictl
+pictl config               show the effective configuration
+pictl build [--push]       build the image locally
+pictl pull                 pull PI_IMAGE
+pictl start                start pi-web-ui in the background
+pictl stop                 stop it (data is kept)
+pictl restart              restart the container or systemd unit
+pictl update               pull a new image, then restart
+pictl status               container/service/URL/data summary
+pictl logs [-f]            container logs
+pictl open                 open the Web UI
+pictl token                print the generated token, if the bind is non-loopback
+pictl shell                bash inside the running container
+pictl exec CMD [ARGS...]   run one command inside the container
+pictl tui [DIR] [-- ...]   one-shot `pi` TUI container with --rm
+pictl backup [FILE]        archive the /data volume or directory
+pictl restore FILE         restore an archive
+pictl service install      install + start the systemd user unit
+pictl service uninstall    remove the unit (data is kept)
+pictl service status       unit status
+pictl service logs         follow the unit journal
+```
+
+Environment variables override `config.env` for one invocation:
+
+```bash
+PI_IMAGE=localhost/pi-agent:latest PI_WEB_PORT=9000 ./bin/pictl start
+```
+
+`bootstrap.sh` symlinks `pictl` to `~/.local/bin/pictl`. The examples use
+`./bin/pictl` so they also work in a fresh clone.
+
+### TUI mode
+
+Start a disposable `pi` session in any project directory, using the same
+persistent credentials as the web UI:
+
+```bash
+cd ~/src/some-project
+/path/to/pi-agent-builder/bin/pictl tui
+
+# explicit directory and Pi arguments
+/path/to/pi-agent-builder/bin/pictl tui ~/src/other -- --model anthropic/claude-sonnet-4-5
+```
+
+This runs `podman run --rm -it` with only that directory mounted at
+`/workspace`, plus the `pictl-data` volume at `/data`. Nothing is left behind
+when `pi` exits. It can run while the web UI container is running.
+
+### Background service at login
+
+```bash
+./bin/pictl service install
+systemctl --user status pictl
+journalctl --user -u pictl -f
+systemctl --user restart pictl
+```
+
+The unit runs `pictl run` in the foreground, so systemd supervises Podman
+directly. It starts at login and stops at logout unless lingering is enabled:
+
+```bash
+loginctl enable-linger "$USER"
+```
+
+## Storage and mounts
+
+| What | Default | Where it lives |
+|---|---|---|
+| Workspace | `~/pi-workspace` | Host bind mount at `/workspace` |
+| Container data | Podman volume `pictl-data` | Mounted at `/data` |
+| Pi config | `pictl-data` | `/data/pi-agent` (`PI_CODING_AGENT_DIR`) |
+| pi-web-ui state | `pictl-data` | `/data/pi-web` |
+| Container `HOME` | `pictl-data` | `/data/home` (git/npm/ssh config persists) |
+| Secrets | `~/.config/pictl/container.env` | Passed with `--env-file`, mode 0600 |
+
+Replace the data volume with a host directory:
+
+```bash
+PI_DATA_DIR=$HOME/pi-data
+```
+
+Use a named volume for the workspace instead of a bind mount:
+
+```bash
+PI_WORKSPACE_VOLUME=pi-workspace
+```
+
+Archive the data volume:
+
+```bash
+./bin/pictl stop
+./bin/pictl backup pictl-data-$(date +%F).tar
+./bin/pictl start
+```
+
+The workspace is a normal host directory; back it up with your usual tools.
+Git identity, SSH keys, and npm configuration belong in `/data/home` and
+survive container recreation.
+
+### SELinux
+
+When SELinux is enforcing (`/sys/fs/selinux/enforce` is `1`), `pictl` appends
+`:Z` to bind mounts automatically. Use a dedicated workspace, not your entire
+home directory.
+
+```bash
+PI_SELINUX=0 ./bin/pictl start        # disable relabeling for testing
+PI_SELINUX_MODE=z ./bin/pictl start   # shared label for several containers
+```
+
+Named volumes do not need relabeling. If a bind mount still fails, inspect:
+
+```bash
+ls -ldZ ~/pi-workspace
+podman logs pi-web-ui
+```
+
+### Networking
+
+The default is `PI_NETWORK=host`: `pi-web-ui` binds `127.0.0.1:8787` on the
+host. `/setup` works and no token is required.
+
+With `PI_NETWORK=bridge`, `pictl` publishes `PI_WEB_BIND:PI_WEB_PORT` and
+`pi-web-ui` listens on `0.0.0.0` inside the container. It then generates an
+access token; read it with:
+
+```bash
+./bin/pictl token
+```
+
+## Downstream images
+
+Downstream repositories should build from this base:
+
+```dockerfile
+FROM registry.cn-hangzhou.aliyuncs.com/your-namespace/pi-agent:latest
+
+# The base ends with USER pi. Switch to root only for system packages.
+USER root
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends golang-go rustc cargo \
+ && rm -rf /var/lib/apt/lists/*
+USER pi
+
+# Example: add runtime mirror configuration.
+# COPY --chown=pi:pi etc/uv.toml /etc/uv/uv.toml
+```
+
+The base already provides `/data/home`, `/data/pi-agent`, `/data/pi-web`, the
+non-root `pi` user, and `pi-web-ui`. Downstream images can add tools and
+extensions, but should avoid reinstalling Pi itself. Remember to end with
+`USER pi` so the container keeps running unprivileged.
+
+Pi extensions are user state. If a downstream image bakes files into
+`/data/pi-agent`, a pre-existing `pictl-data` volume will shadow them. Prefer
+installing extensions at runtime, or have the downstream entrypoint copy
+defaults into `/data` on first start.
+
+## Optional China mirrors
+
+The base build accepts optional mirror arguments. They are empty by default so
+the image also builds outside China:
+
+| Build arg | Values | Effect |
+|---|---|---|
+| `APT_MIRROR` | `ustc`, `tuna`, empty | Rewrites Debian sources before `apt-get` |
+| `NPM_REGISTRY` | URL, empty | Writes the global npm registry (build and runtime) |
+| `PIP_INDEX_URL` | URL, default `https://pypi.org/simple` | Used by `pip install uv`; non-default values are persisted to `/etc/uv/uv.toml` |
+
+Example ACR build args:
+
+```text
+APT_MIRROR=ustc
+NPM_REGISTRY=https://registry.npmmirror.com
+PIP_INDEX_URL=https://mirrors.ustc.edu.cn/pypi/simple
+```
+
+## Security notes
+
+- Rootless Podman and a non-root container user are mandatory. `pictl` refuses
+  to run as root.
+- The container does not mount the host's `~/.pi/agent`; credentials stay in
+  `pictl-data`. Log in once through the Web UI or `pictl shell` + `pi` + `/login`.
+- API keys can be supplied through `~/.config/pictl/container.env` (mode 0600).
+- `PI_NETWORK=host` shares the host network namespace. The default bind is
+  loopback-only. Local model servers on `127.0.0.1` are reachable from the
+  container.
+- TUI mode mounts the selected project directory read-write; the agent can
+  modify it.
+- Every container uses `--security-opt=no-new-privileges`; there is no
+  `--privileged`, Docker socket, or host PID namespace.
 
 ## Repository layout
 
-```
-Dockerfile    # FROM pi-vanilla (by ACR tag) + extensions + patch layers
-              # (from pi-agent-image/aliyuncs/pi-agent)
-```
-
-## Building
-
-ACR builder service (云端构建), one rule for this repo:
-
-| Setting | Value |
-|-|-|
-| Code source | this GitHub repository |
-| Dockerfile path | `Dockerfile` |
-| Context directory | repo root (no context files are used) |
-| Namespace/repo | `***/pi-agent` |
-| Tag rules | `latest` (+ version tag matching the pi build) |
-| Build args | `PI_PACKAGES="npm:@scope/pkg@1.2.3 git:github.com/u/r@v1"` (space-separated; empty = no baked-in extensions) |
-
-Other optional args: `BASE_IMAGE` (defaults to
-`registry.cn-hangzhou.aliyuncs.com/***/pi-vanilla:latest`; same-region
-builders can use the `registry-vpc` endpoint) and the four `*_MIRROR` args.
-
-**Ordering:** rebuild `deven` → `pi-vanilla` first when their inputs change —
-this image consumes `pi-vanilla:latest` from ACR, it does not rebuild it.
-
-Manual build:
-
-```bash
-docker build --build-arg PI_PACKAGES="npm:@foo/bar@1.0.0" -t pi-agent:latest .
+```text
+pi-agent-builder/
+├── Dockerfile                # base layer: Pi + Python + uv + pi-web-ui
+├── docker/entrypoint.sh      # default entry point: pi-web-ui
+├── bin/pictl                 # container and service launcher
+├── bootstrap.sh              # Linux host / WSL setup
+├── systemd/pictl.service.in  # user unit installed by `pictl service install`
+├── docs/acr.md               # Aliyun ACR walkthrough
+├── docs/troubleshooting.md
+└── examples/                 # config.env / container.env examples
 ```
 
-## Using
+## Updating Pi
 
-```bash
-docker pull registry.cn-hangzhou.aliyuncs.com/***/pi-agent:latest
-docker run -it --rm -v "$PWD:/workspace" \
-  -e ANTHROPIC_API_KEY \
-  registry.cn-hangzhou.aliyuncs.com/***/pi-agent:latest
-```
+1. Bump `PI_VERSION` (and `PI_WEB_UI_VERSION` when needed) in the ACR build
+   rule or Dockerfile.
+2. Rebuild `pi-agent` once.
+3. Run `pictl update` on the PC.
 
-Notes:
-- Baked-in extensions live in `/root/.pi/agent` **inside the image**; if you
-  mount a HOME over it, runtime installs replace the baked set — mount a
-  named volume for `/root/.pi` instead if you want persistence.
-- Extra pi packages at runtime: `pi install npm:...` (uses the mirrored npm
-  registry by default).
+Downstream images only need to be rebuilt when their own contents change.
 
-## Releasing a new pi version
+## License
 
-1. The parent `pi-vanilla` repo bakes and tags the version.
-2. Re-trigger this builder; pin `BASE_IMAGE=<...>/pi-vanilla:<x.y.z>` if you
-   want an exact rebuild rather than `latest`.
+See [LICENSE](LICENSE).

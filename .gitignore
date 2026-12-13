@@ -1,0 +1,9 @@
+.DS_Store
+.English.md
+*.swp
+*.swo
+*.tar
+*.tar.gz
+*.tgz
+.env
+container.env

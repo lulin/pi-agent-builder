@@ -1,0 +1,930 @@
+#!/usr/bin/env bash
+# pictl: manage the Pi Web UI container and one-shot TUI sessions with
+# rootless Podman. Run `pictl help` for usage.
+set -euo pipefail
+
+SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(cd -- "$(dirname -- "$SCRIPT_PATH")" && pwd)"
+REPO_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+PROGRAM="${0##*/}"
+VERSION="0.2.0"
+
+CONFIG_DIR="${PICTL_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/pictl}"
+CONFIG_FILE="${PICTL_CONFIG:-$CONFIG_DIR/config.env}"
+CONTAINER_ENV_FILE="${PICTL_ENV_FILE:-$CONFIG_DIR/container.env}"
+SERVICE_NAME="pictl.service"
+SYSTEMD_USER_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+
+# Remember exported PICTL_* / PI_* / PODMAN values so the config file cannot
+# silently override a one-off `PI_IMAGE=... pictl start`.
+declare -A __PICTL_OVERRIDES=()
+while IFS= read -r __name; do
+  case "$__name" in
+    PICTL_*|PI_*|PODMAN) __PICTL_OVERRIDES["$__name"]="${!__name}" ;;
+  esac
+done < <(compgen -A variable)
+
+if [ -f "$CONFIG_FILE" ]; then
+  # shellcheck disable=SC1090
+  . "$CONFIG_FILE"
+fi
+
+for __name in "${!__PICTL_OVERRIDES[@]}"; do
+  printf -v "$__name" '%s' "${__PICTL_OVERRIDES[$__name]}"
+  export "$__name"
+done
+unset __name __PICTL_OVERRIDES
+
+: "${PI_IMAGE:=localhost/pi-agent:latest}"
+: "${PI_CONTAINER_NAME:=pi-web-ui}"
+: "${PI_WEB_PORT:=8787}"
+: "${PI_WEB_HOST:=127.0.0.1}"
+: "${PI_WEB_BIND:=127.0.0.1}"
+: "${PI_NETWORK:=host}"
+: "${PI_WORKSPACE:=$HOME/pi-workspace}"
+: "${PI_DATA_VOLUME:=pictl-data}"
+: "${PI_SELINUX:=auto}"
+: "${PI_SELINUX_MODE:=Z}"
+: "${PI_USERNS:=auto}"
+: "${PI_CONTAINER_UID:=1000}"
+: "${PI_CONTAINER_GID:=1000}"
+: "${PI_LOG_TAIL:=200}"
+: "${PODMAN:=podman}"
+
+PODMAN_ROOTLESS=""
+
+if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then
+  C_RESET=$'\033[0m'
+  C_BOLD=$'\033[1m'
+  C_DIM=$'\033[2m'
+  C_RED=$'\033[31m'
+  C_GREEN=$'\033[32m'
+  C_YELLOW=$'\033[33m'
+else
+  C_RESET=""
+  C_BOLD=""
+  C_DIM=""
+  C_RED=""
+  C_GREEN=""
+  C_YELLOW=""
+fi
+
+say() { printf '%s\n' "$*" >&2; }
+info() { printf '%s%s%s\n' "$C_GREEN" "$*" "$C_RESET" >&2; }
+warn() { printf '%s%s%s\n' "$C_YELLOW" "$*" "$C_RESET" >&2; }
+die() { printf '%s%s:%s %s\n' "$C_RED" "$PROGRAM" "$C_RESET" "$*" >&2; exit 1; }
+
+normalize_path() {
+  local p="$1"
+  case "$p" in
+    "~") p="$HOME" ;;
+    "~/"*) p="$HOME/${p#\~/}" ;;
+  esac
+  case "$p" in
+    /*) ;;
+    *) p="$PWD/$p" ;;
+  esac
+  printf '%s' "$p"
+}
+
+validate_config() {
+  case "$PI_WEB_PORT" in
+    ''|*[!0-9]*) die "PI_WEB_PORT must be a number (got '$PI_WEB_PORT')" ;;
+  esac
+  if [ "$PI_WEB_PORT" -lt 1 ] || [ "$PI_WEB_PORT" -gt 65535 ]; then
+    die "PI_WEB_PORT must be between 1 and 65535 (got '$PI_WEB_PORT')"
+  fi
+  case "$PI_NETWORK" in
+    host|bridge) ;;
+    *) die "PI_NETWORK must be 'host' or 'bridge' (got '$PI_NETWORK')" ;;
+  esac
+  case "$PI_SELINUX_MODE" in
+    Z|z) ;;
+    *) die "PI_SELINUX_MODE must be 'Z' or 'z' (got '$PI_SELINUX_MODE')" ;;
+  esac
+  case "$PI_CONTAINER_UID" in
+    ''|*[!0-9]*) die "PI_CONTAINER_UID must be a number" ;;
+  esac
+  case "$PI_CONTAINER_GID" in
+    ''|*[!0-9]*) die "PI_CONTAINER_GID must be a number" ;;
+  esac
+}
+
+require_podman() {
+  [ "$(uname -s)" = "Linux" ] || die "the container wrapper only supports Linux"
+  [ "$(id -u)" -ne 0 ] || die "run as a normal user; rootless Podman is required"
+  command -v "$PODMAN" >/dev/null 2>&1 || die "podman not found; install it or set PODMAN=/path/to/podman"
+  validate_config
+  PODMAN_ROOTLESS="$("$PODMAN" info --format '{{.Host.Security.Rootless}}' 2>/dev/null || true)"
+  [ -n "$PODMAN_ROOTLESS" ] || die "podman is not usable for this user; run 'podman info' for details"
+  if [ "$PODMAN_ROOTLESS" != "true" ]; then
+    warn "Podman is running rootful; rootless Podman is strongly recommended"
+  fi
+}
+
+selinux_enabled() {
+  case "${PI_SELINUX:-auto}" in
+    1|yes|true|on) return 0 ;;
+    0|no|false|off) return 1 ;;
+  esac
+  [ -r /sys/fs/selinux/enforce ] && [ "$(< /sys/fs/selinux/enforce)" = "1" ]
+}
+
+selinux_suffix() {
+  if selinux_enabled; then
+    printf ':%s' "$PI_SELINUX_MODE"
+  fi
+}
+
+ensure_volume() {
+  local volume="$1"
+  if ! "$PODMAN" volume exists "$volume" >/dev/null 2>&1; then
+    "$PODMAN" volume create "$volume" >/dev/null
+  fi
+}
+
+data_mount() {
+  local dir
+  if [ -n "${PI_DATA_DIR:-}" ]; then
+    dir="$(normalize_path "$PI_DATA_DIR")"
+    mkdir -p "$dir"
+    printf '%s:/data%s' "$dir" "$(selinux_suffix)"
+  else
+    ensure_volume "$PI_DATA_VOLUME"
+    # :U makes Podman align the volume's ownership with the container user.
+    printf '%s:/data:U' "$PI_DATA_VOLUME"
+  fi
+}
+
+workspace_mount() {
+  local volume="${PI_WORKSPACE_VOLUME:-}"
+  local dir
+  if [ -n "$volume" ]; then
+    ensure_volume "$volume"
+    printf '%s:/workspace:U' "$volume"
+  else
+    dir="$(normalize_path "$PI_WORKSPACE")"
+    mkdir -p "$dir"
+    printf '%s:/workspace%s' "$dir" "$(selinux_suffix)"
+  fi
+}
+
+container_exists() {
+  "$PODMAN" container exists "$PI_CONTAINER_NAME" >/dev/null 2>&1
+}
+
+container_running() {
+  [ "$("$PODMAN" inspect --format '{{.State.Running}}' "$PI_CONTAINER_NAME" 2>/dev/null || true)" = "true" ]
+}
+
+service_unit_path() {
+  printf '%s/%s' "$SYSTEMD_USER_DIR" "$SERVICE_NAME"
+}
+
+service_is_active() {
+  command -v systemctl >/dev/null 2>&1 || return 1
+  systemctl --user is-active --quiet "$SERVICE_NAME" 2>/dev/null
+}
+
+service_is_enabled() {
+  command -v systemctl >/dev/null 2>&1 || return 1
+  systemctl --user is-enabled --quiet "$SERVICE_NAME" 2>/dev/null
+}
+
+service_is_failed() {
+  command -v systemctl >/dev/null 2>&1 || return 1
+  systemctl --user is-failed --quiet "$SERVICE_NAME" 2>/dev/null
+}
+
+service_is_installed() {
+  [ -f "$(service_unit_path)" ]
+}
+
+require_systemd_user() {
+  command -v systemctl >/dev/null 2>&1 || die "systemctl not found"
+  systemctl --user show-environment >/dev/null 2>&1 \
+    || die "the systemd user instance is unavailable (on WSL, set systemd=true in /etc/wsl.conf)"
+}
+
+ensure_image() {
+  if "$PODMAN" image exists "$PI_IMAGE" >/dev/null 2>&1; then
+    return 0
+  fi
+  case "$PI_IMAGE" in
+    localhost/*)
+      die "image '$PI_IMAGE' not found locally; build it with: $PROGRAM build"
+      ;;
+  esac
+  say "Pulling $PI_IMAGE ..."
+  "$PODMAN" pull "$PI_IMAGE"
+}
+
+web_url() {
+  local host="$PI_WEB_HOST"
+  if [ "$PI_NETWORK" = "bridge" ]; then
+    host="$PI_WEB_BIND"
+  fi
+  case "$host" in
+    ""|0.0.0.0) host="127.0.0.1" ;;
+  esac
+  case "$host" in
+    *:*) printf 'http://[%s]:%s' "$host" "$PI_WEB_PORT" ;;
+    *) printf 'http://%s:%s' "$host" "$PI_WEB_PORT" ;;
+  esac
+}
+
+is_non_loopback() {
+  if [ "$PI_NETWORK" = "bridge" ]; then
+    return 0
+  fi
+  case "$PI_WEB_HOST" in
+    localhost|127.*|::1) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+build_base_args() {
+  BASE_ARGS=()
+  if [ -f "$CONTAINER_ENV_FILE" ]; then
+    BASE_ARGS+=(--env-file "$CONTAINER_ENV_FILE")
+  fi
+  BASE_ARGS+=(
+    --init
+    --workdir /workspace
+    --env "HOME=/data/home"
+    --env "PI_CODING_AGENT_DIR=/data/pi-agent"
+    --env "PI_WEB_DATA_DIR=/data/pi-web"
+    --env "PI_WEB_CWD=/workspace"
+    --env "LANG=C.UTF-8"
+    --env "PYTHONUNBUFFERED=1"
+    --env "PATH=/data/home/.local/bin:/data/home/.cargo/bin:/data/home/.local/go/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
+  )
+  if [ -n "${TZ:-}" ]; then
+    BASE_ARGS+=(--env "TZ=$TZ")
+  fi
+  case "$PI_USERNS" in
+    auto)
+      if [ "$PODMAN_ROOTLESS" = "true" ]; then
+        BASE_ARGS+=(--userns="keep-id:uid=${PI_CONTAINER_UID},gid=${PI_CONTAINER_GID}")
+      fi
+      ;;
+    none|"") ;;
+    *) BASE_ARGS+=(--userns="$PI_USERNS") ;;
+  esac
+  BASE_ARGS+=(--security-opt=no-new-privileges)
+  BASE_ARGS+=(--volume "$(data_mount)")
+  if [ -n "${PI_EXTRA_MOUNTS:-}" ]; then
+    while IFS= read -r __mount; do
+      [ -n "$__mount" ] || continue
+      BASE_ARGS+=(--volume "$__mount")
+    done <<< "$PI_EXTRA_MOUNTS"
+  fi
+}
+
+build_common_args() {
+  build_base_args
+  COMMON_ARGS=("${BASE_ARGS[@]}")
+  COMMON_ARGS+=(--volume "$(workspace_mount)")
+}
+
+access_hint() {
+  if is_non_loopback; then
+    warn "The server is listening on a non-loopback address; an access token is required."
+    say "Read it with: $PROGRAM token"
+  fi
+}
+
+build_network_args() {
+  NET_ARGS=()
+  case "$PI_NETWORK" in
+    host)
+      NET_ARGS+=(--network=host)
+      NET_ARGS+=(--env "PI_WEB_HOST=$PI_WEB_HOST")
+      ;;
+    bridge)
+      NET_ARGS+=(--publish "${PI_WEB_BIND}:${PI_WEB_PORT}:${PI_WEB_PORT}")
+      NET_ARGS+=(--env "PI_WEB_HOST=0.0.0.0")
+      ;;
+    *)
+      die "PI_NETWORK must be 'host' or 'bridge' (got '$PI_NETWORK')"
+      ;;
+  esac
+}
+
+build_web_args() {
+  build_common_args
+  build_network_args
+  WEB_ARGS=(--name "$PI_CONTAINER_NAME" --stop-timeout 20)
+  WEB_ARGS+=("${NET_ARGS[@]}")
+  WEB_ARGS+=("${COMMON_ARGS[@]}")
+  WEB_ARGS+=(--env "PI_WEB_PORT=$PI_WEB_PORT")
+}
+
+wait_for_web() {
+  if ! command -v curl >/dev/null 2>&1; then
+    sleep 2
+    container_running
+    return $?
+  fi
+  local url
+  local i
+  local missing=0
+  url="$(web_url)"
+  for i in $(seq 1 60); do
+    if container_running; then
+      missing=0
+    elif service_is_active && [ "$missing" -lt 15 ]; then
+      missing=$((missing + 1))
+      sleep 1
+      continue
+    else
+      warn "the container stopped during startup"
+      "$PODMAN" logs --tail "$PI_LOG_TAIL" "$PI_CONTAINER_NAME" >&2 || true
+      return 1
+    fi
+    if curl -s -o /dev/null --max-time 2 "$url/" 2>/dev/null; then
+      return 0
+    fi
+    sleep 1
+  done
+  warn "pi-web-ui did not become ready at $url within 60s"
+  "$PODMAN" logs --tail "$PI_LOG_TAIL" "$PI_CONTAINER_NAME" >&2 || true
+  return 1
+}
+
+cmd_help() {
+  cat <<'EOF'
+pictl - Pi Web UI container and TUI session manager (rootless Podman)
+
+Usage:
+  pictl <command> [options]
+
+Setup:
+  init                 Create ~/.config/pictl/config.env and the workspace
+  link                 Symlink this script into ~/.local/bin/pictl
+  config               Show the effective configuration
+  build [options]      Build the image locally
+                       --tag TAG, --no-cache, --platform P, --push
+  pull                 Pull PI_IMAGE from its registry
+
+Daily use:
+  start                Start the pi-web-ui container in the background
+  stop                 Stop the container (data is kept)
+  restart              Restart the container or the systemd service
+  update               Pull a new image, then restart
+  status               Show container, service, URL, and data locations
+  logs [-f]            Show container logs (optionally follow)
+  open                 Open the Web UI in the default browser
+  token                Print the generated access token, if any
+
+Interactive:
+  shell                Open a bash shell in the running container
+  exec CMD [ARGS...]   Run a command in the running container
+  tui [DIR] [-- ARGS]  Start a one-shot `pi` TUI container in DIR (--rm)
+
+Data:
+  backup [FILE]        Archive the /data volume or directory (stop first)
+  restore FILE         Restore a backup made by `backup`
+
+Background service (systemd user unit, starts at login):
+  service install      Install and start the unit
+  service uninstall    Disable and remove the unit (data is kept)
+  service status       Show the unit status
+  service logs         Follow the unit's journal
+
+Examples:
+  pictl init
+  pictl build
+  pictl start
+  pictl service install
+  pictl tui ~/src/project
+  pictl tui . -- --model anthropic/claude-sonnet-4-5
+
+Configuration:
+  ~/.config/pictl/config.env       wrapper settings and PI_IMAGE
+  ~/.config/pictl/container.env    API keys / proxies passed to the container
+  Environment variables override config.env for one command.
+EOF
+}
+
+cmd_init() {
+  local ws
+  mkdir -p "$CONFIG_DIR"
+  ws="$(normalize_path "$PI_WORKSPACE")"
+  mkdir -p "$ws"
+
+  if [ -f "$CONFIG_FILE" ]; then
+    say "Config already exists: $CONFIG_FILE"
+  else
+    {
+      printf '# pictl configuration. Set PI_IMAGE to your ACR image before pulling.\n'
+      printf 'PI_IMAGE=%q\n' "$PI_IMAGE"
+      printf 'PI_CONTAINER_NAME=%q\n' "$PI_CONTAINER_NAME"
+      printf 'PI_WEB_PORT=%q\n' "$PI_WEB_PORT"
+      printf 'PI_WEB_HOST=%q\n' "$PI_WEB_HOST"
+      printf 'PI_WEB_BIND=%q\n' "$PI_WEB_BIND"
+      printf 'PI_NETWORK=%q\n' "$PI_NETWORK"
+      printf 'PI_WORKSPACE=%q\n' "$ws"
+      printf 'PI_DATA_VOLUME=%q\n' "$PI_DATA_VOLUME"
+      printf '# PI_DATA_DIR=%q\n' "$HOME/pi-data"
+      printf '# PI_WORKSPACE_VOLUME=%q\n' "pi-workspace"
+      printf 'PI_SELINUX=%q\n' "$PI_SELINUX"
+      printf 'PI_SELINUX_MODE=%q\n' "$PI_SELINUX_MODE"
+      printf 'PI_USERNS=%q\n' "$PI_USERNS"
+      printf 'PI_CONTAINER_UID=%q\n' "$PI_CONTAINER_UID"
+      printf 'PI_CONTAINER_GID=%q\n' "$PI_CONTAINER_GID"
+      printf '# One mount per line, in podman -v syntax (add :Z on SELinux):\n'
+      printf 'PI_EXTRA_MOUNTS=%q\n' ""
+    } > "$CONFIG_FILE"
+    say "Wrote $CONFIG_FILE"
+  fi
+
+  if [ ! -f "$CONTAINER_ENV_FILE" ]; then
+    {
+      printf '# Environment variables passed to the container (API keys, proxies).\n'
+      printf '# Example: ANTHROPIC_API_KEY=sk-...\n'
+      printf '# Keep this file private (mode 0600).\n'
+    } > "$CONTAINER_ENV_FILE"
+    say "Wrote $CONTAINER_ENV_FILE"
+  fi
+
+  chmod 600 "$CONFIG_FILE" "$CONTAINER_ENV_FILE"
+
+  say ""
+  info "Next steps"
+  say "  1. Edit $CONFIG_FILE and set PI_IMAGE to your ACR image,"
+  say "     or keep the default and build locally with: $PROGRAM build"
+  say "  2. Run: $PROGRAM pull   (or $PROGRAM build)"
+  say "  3. Run: $PROGRAM start"
+  say "  4. Optional: $PROGRAM service install"
+}
+
+cmd_link() {
+  local bindir="$HOME/.local/bin"
+  mkdir -p "$bindir"
+  if [ -e "$bindir/pictl" ] && [ ! -L "$bindir/pictl" ]; then
+    die "refusing to overwrite existing $bindir/pictl (remove it first)"
+  fi
+  ln -sf "$SCRIPT_PATH" "$bindir/pictl"
+  info "Linked $bindir/pictl -> $SCRIPT_PATH"
+}
+
+cmd_config() {
+  printf 'config file:        %s\n' "$CONFIG_FILE"
+  printf 'container env file: %s\n' "$CONTAINER_ENV_FILE"
+  printf 'PI_IMAGE:           %s\n' "$PI_IMAGE"
+  printf 'PI_CONTAINER_NAME:  %s\n' "$PI_CONTAINER_NAME"
+  printf 'PI_NETWORK:         %s\n' "$PI_NETWORK"
+  printf 'PI_WEB_HOST:        %s\n' "$PI_WEB_HOST"
+  printf 'PI_WEB_BIND:        %s\n' "$PI_WEB_BIND"
+  printf 'PI_WEB_PORT:        %s\n' "$PI_WEB_PORT"
+  printf 'PI_WORKSPACE:       %s\n' "$PI_WORKSPACE"
+  if [ -n "${PI_DATA_DIR:-}" ]; then
+    printf 'PI_DATA_DIR:        %s\n' "$PI_DATA_DIR"
+  else
+    printf 'PI_DATA_VOLUME:     %s\n' "$PI_DATA_VOLUME"
+  fi
+  printf 'PI_SELINUX:         %s (mode %s)\n' "$PI_SELINUX" "$PI_SELINUX_MODE"
+  printf 'PI_USERNS:          %s\n' "$PI_USERNS"
+  printf 'PODMAN:             %s\n' "$PODMAN"
+}
+
+cmd_build() {
+  require_podman
+  local tag="$PI_IMAGE"
+  local no_cache=0
+  local platform=""
+  local push=0
+  local args=()
+  local pair
+  local pairs=()
+
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --tag) [ "$#" -ge 2 ] || die "--tag needs a value"; tag="$2"; shift 2 ;;
+      --no-cache) no_cache=1; shift ;;
+      --platform) [ "$#" -ge 2 ] || die "--platform needs a value"; platform="$2"; shift 2 ;;
+      --push) push=1; shift ;;
+      *) die "usage: $PROGRAM build [--tag TAG] [--no-cache] [--platform PLATFORM] [--push]" ;;
+    esac
+  done
+
+  args=(build --file "$REPO_DIR/Dockerfile" --tag "$tag")
+  if [ "$no_cache" = 1 ]; then
+    args+=(--no-cache)
+  fi
+  if [ -n "$platform" ]; then
+    args+=(--platform "$platform")
+  fi
+
+  pairs=(
+    "BASE_IMAGE=${BASE_IMAGE:-}"
+    "PYTHON_IMAGE=${PYTHON_IMAGE:-}"
+    "PI_VERSION=${PI_VERSION:-}"
+    "PI_WEB_UI_VERSION=${PI_WEB_UI_VERSION:-}"
+    "TYPEBOX_VERSION=${TYPEBOX_VERSION:-}"
+    "UV_VERSION=${UV_VERSION:-}"
+    "PIP_INDEX_URL=${PIP_INDEX_URL:-}"
+    "NPM_REGISTRY=${NPM_REGISTRY:-}"
+    "APT_MIRROR=${APT_MIRROR:-}"
+    "PI_UID=${PI_CONTAINER_UID}"
+    "PI_GID=${PI_CONTAINER_GID}"
+  )
+  for pair in "${pairs[@]}"; do
+    if [ -n "${pair#*=}" ]; then
+      args+=(--build-arg "$pair")
+    fi
+  done
+
+  args+=("$REPO_DIR")
+  say "Building $tag ..."
+  "$PODMAN" "${args[@]}"
+
+  if [ "$push" = 1 ]; then
+    say "Pushing $tag ..."
+    "$PODMAN" push "$tag"
+  fi
+}
+
+cmd_pull() {
+  require_podman
+  case "$PI_IMAGE" in
+    localhost/*) die "PI_IMAGE is a local image; run '$PROGRAM build' instead" ;;
+  esac
+  "$PODMAN" pull "$PI_IMAGE"
+}
+
+cmd_run() {
+  require_podman
+  ensure_image
+  build_web_args
+  if container_exists; then
+    if container_running; then
+      say "Stopping the existing container ..."
+      "$PODMAN" stop --time 20 "$PI_CONTAINER_NAME" >/dev/null || true
+    fi
+    "$PODMAN" rm --force "$PI_CONTAINER_NAME" >/dev/null
+  fi
+  say "Starting Pi Web UI in the foreground (Ctrl+C to stop) ..."
+  exec "$PODMAN" run --rm "${WEB_ARGS[@]}" "$PI_IMAGE"
+}
+
+cmd_start() {
+  require_podman
+  if service_is_active; then
+    die "the systemd service is active; use '$PROGRAM restart' instead"
+  fi
+  if service_is_installed && service_is_enabled; then
+    ensure_image
+    systemctl --user reset-failed "$SERVICE_NAME" 2>/dev/null || true
+    systemctl --user start "$SERVICE_NAME"
+    if ! wait_for_web; then
+      die "failed to start the service; run '$PROGRAM service logs' for details"
+    fi
+    info "Pi Web UI is running at $(web_url)"
+    access_hint
+    return 0
+  fi
+  ensure_image
+  build_web_args
+
+  if container_running; then
+    say "Already running at $(web_url)"
+    return 0
+  fi
+  if container_exists; then
+    "$PODMAN" rm --force "$PI_CONTAINER_NAME" >/dev/null
+  fi
+
+  say "Starting $PI_CONTAINER_NAME ..."
+  "$PODMAN" run --detach "${WEB_ARGS[@]}" "$PI_IMAGE" >/dev/null
+
+  if ! wait_for_web; then
+    die "failed to start; run '$PROGRAM logs' for details"
+  fi
+  info "Pi Web UI is running at $(web_url)"
+  access_hint
+}
+
+cmd_stop() {
+  require_podman
+  if service_is_active; then
+    systemctl --user stop "$SERVICE_NAME"
+    say "Stopped $SERVICE_NAME"
+    return 0
+  fi
+  if container_running; then
+    "$PODMAN" stop --time 20 "$PI_CONTAINER_NAME" >/dev/null
+    say "Stopped $PI_CONTAINER_NAME"
+  else
+    say "Not running"
+  fi
+}
+
+cmd_restart() {
+  require_podman
+  if service_is_active; then
+    systemctl --user restart "$SERVICE_NAME"
+    say "Restarted $SERVICE_NAME"
+    wait_for_web || die "the service restarted but the web UI is not ready"
+    return 0
+  fi
+  cmd_stop
+  cmd_start
+}
+
+cmd_update() {
+  require_podman
+  case "$PI_IMAGE" in
+    localhost/*) die "PI_IMAGE is a local image; run '$PROGRAM build' instead" ;;
+  esac
+  say "Pulling $PI_IMAGE ..."
+  "$PODMAN" pull "$PI_IMAGE"
+  cmd_restart
+}
+
+cmd_status() {
+  require_podman
+  local state="missing"
+  local id=""
+  local image=""
+  local code=""
+  local unit_state="not installed"
+  local url
+  url="$(web_url)"
+
+  if container_exists; then
+    state="$("$PODMAN" inspect --format '{{.State.Status}}' "$PI_CONTAINER_NAME" 2>/dev/null || printf 'unknown')"
+    id="$("$PODMAN" inspect --format '{{.Id}}' "$PI_CONTAINER_NAME" 2>/dev/null | cut -c1-12 || true)"
+    image="$("$PODMAN" inspect --format '{{.Config.Image}}' "$PI_CONTAINER_NAME" 2>/dev/null || true)"
+  fi
+
+  if [ -f "$(service_unit_path)" ]; then
+    if service_is_active; then
+      unit_state="active"
+    elif service_is_failed; then
+      unit_state="failed"
+    else
+      unit_state="inactive"
+    fi
+  fi
+
+  if command -v curl >/dev/null 2>&1 && [ "$state" = "running" ]; then
+    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$url/" 2>/dev/null || true)"
+  fi
+
+  printf 'Image:        %s\n' "$PI_IMAGE"
+  if [ "$state" = "missing" ]; then
+    printf 'Container:    missing (%s)\n' "$PI_CONTAINER_NAME"
+  else
+    printf 'Container:    %s  %s  %s\n' "$state" "$id" "$image"
+  fi
+  printf 'URL:          %s\n' "$url"
+  printf 'HTTP:         %s\n' "${code:-n/a}"
+  printf 'Service:      %s\n' "$unit_state"
+  printf 'Workspace:    %s\n' "${PI_WORKSPACE_VOLUME:-$PI_WORKSPACE}"
+  if [ -n "${PI_DATA_DIR:-}" ]; then
+    printf 'Data:         %s\n' "$PI_DATA_DIR"
+  else
+    printf 'Data volume:  %s\n' "$PI_DATA_VOLUME"
+  fi
+  printf 'Config:       %s\n' "$CONFIG_FILE"
+  if [ "$state" != "running" ]; then
+    printf 'Hint:         %s\n' "$PROGRAM start"
+  fi
+}
+
+cmd_logs() {
+  require_podman
+  local follow=0
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      -f|--follow) follow=1 ;;
+      *) die "usage: $PROGRAM logs [-f]" ;;
+    esac
+  done
+  container_exists || die "container '$PI_CONTAINER_NAME' does not exist"
+  if [ "$follow" = 1 ]; then
+    exec "$PODMAN" logs --follow --tail "$PI_LOG_TAIL" "$PI_CONTAINER_NAME"
+  else
+    "$PODMAN" logs --tail "$PI_LOG_TAIL" "$PI_CONTAINER_NAME"
+  fi
+}
+
+cmd_shell() {
+  require_podman
+  container_running || die "container is not running; run '$PROGRAM start'"
+  local tty=(-i)
+  if [ -t 0 ] && [ -t 1 ]; then
+    tty=(-i -t)
+  fi
+  exec "$PODMAN" exec "${tty[@]}" "$PI_CONTAINER_NAME" bash
+}
+
+cmd_exec() {
+  [ "$#" -gt 0 ] || die "usage: $PROGRAM exec CMD [ARGS...]"
+  require_podman
+  container_running || die "container is not running; run '$PROGRAM start'"
+  local tty=(-i)
+  if [ -t 0 ] && [ -t 1 ]; then
+    tty=(-i -t)
+  fi
+  exec "$PODMAN" exec "${tty[@]}" "$PI_CONTAINER_NAME" "$@"
+}
+
+cmd_tui() {
+  local dir="$PWD"
+  require_podman
+  if [ "$#" -gt 0 ] && [ "$1" != "--" ] && [ -d "$1" ]; then
+    dir="$1"
+    shift
+  fi
+  if [ "${1:-}" = "--" ]; then
+    shift
+  fi
+  [ -d "$dir" ] || die "not a directory: $dir"
+  dir="$(cd -- "$dir" && pwd)"
+  ensure_image
+  build_base_args
+
+  local args=(run --rm --interactive --tty --name "pi-tui-$$-$(date +%s)")
+  args+=("${BASE_ARGS[@]}")
+  args+=(--network=host)
+  args+=(--env "TERM=${TERM:-xterm-256color}")
+  args+=(--env "COLORTERM=${COLORTERM:-truecolor}")
+  args+=(--volume "${dir}:/workspace$(selinux_suffix)")
+  args+=(--entrypoint /usr/local/bin/pi-entrypoint)
+  args+=("$PI_IMAGE" pi)
+  args+=("$@")
+
+  exec "$PODMAN" "${args[@]}"
+}
+
+cmd_token() {
+  local token
+  require_podman
+  container_running || die "container is not running"
+  token="$("$PODMAN" exec "$PI_CONTAINER_NAME" sh -c \
+    'test -f /data/pi-web/server-config.json && jq -r ".token // empty" /data/pi-web/server-config.json' \
+    2>/dev/null || true)"
+  if [ -n "$token" ]; then
+    printf '%s\n' "$token"
+  else
+    say "No token is set (the server is probably bound to loopback)."
+  fi
+}
+
+cmd_open() {
+  local url
+  url="$(web_url)"
+  if command -v xdg-open >/dev/null 2>&1; then
+    xdg-open "$url" >/dev/null 2>&1 &
+    say "Opened $url"
+  else
+    say "$url"
+  fi
+}
+
+cmd_backup() {
+  local file="${1:-pictl-data-$(date +%Y%m%d-%H%M%S).tar}"
+  local dir
+  require_podman
+  if container_running || service_is_active; then
+    die "stop the container first: $PROGRAM stop"
+  fi
+  if container_exists; then
+    "$PODMAN" rm --force "$PI_CONTAINER_NAME" >/dev/null
+  fi
+  command -v tar >/dev/null 2>&1 || die "tar not found"
+  if [ -n "${PI_DATA_DIR:-}" ]; then
+    dir="$(normalize_path "$PI_DATA_DIR")"
+    [ -d "$dir" ] || die "data directory does not exist: $dir"
+    tar -C "$(dirname "$dir")" -cf "$file" "$(basename "$dir")"
+  else
+    ensure_volume "$PI_DATA_VOLUME"
+    "$PODMAN" volume export --output "$file" "$PI_DATA_VOLUME"
+  fi
+  info "Wrote $file"
+}
+
+cmd_restore() {
+  local file="${1:-}"
+  local dir
+  [ -n "$file" ] || die "usage: $PROGRAM restore FILE"
+  [ -f "$file" ] || die "not a file: $file"
+  require_podman
+  if container_running || service_is_active; then
+    die "stop the container first: $PROGRAM stop"
+  fi
+  if container_exists; then
+    "$PODMAN" rm --force "$PI_CONTAINER_NAME" >/dev/null
+  fi
+  command -v tar >/dev/null 2>&1 || die "tar not found"
+  if [ -n "${PI_DATA_DIR:-}" ]; then
+    dir="$(normalize_path "$PI_DATA_DIR")"
+    mkdir -p "$dir"
+    tar -C "$(dirname "$dir")" -xf "$file"
+  else
+    ensure_volume "$PI_DATA_VOLUME"
+    "$PODMAN" volume import "$PI_DATA_VOLUME" "$file"
+  fi
+  warn "Restore overlays files; it does not delete files that are absent from the archive."
+  info "Restored $file"
+}
+
+service_install() {
+  local unit
+  local template
+  unit="$(service_unit_path)"
+  require_podman
+  require_systemd_user
+
+  mkdir -p "$SYSTEMD_USER_DIR"
+  template="$(<"$REPO_DIR/systemd/pictl.service.in")"
+  template="${template//@PICTL@/$SCRIPT_PATH}"
+  printf '%s\n' "$template" > "$unit"
+
+  systemctl --user daemon-reload
+  if ! service_is_active && container_running; then
+    "$PODMAN" stop --time 20 "$PI_CONTAINER_NAME" >/dev/null 2>&1 || true
+  fi
+  systemctl --user enable "$SERVICE_NAME"
+  systemctl --user reset-failed "$SERVICE_NAME" 2>/dev/null || true
+  systemctl --user restart "$SERVICE_NAME"
+
+  info "Installed and started $SERVICE_NAME"
+  say "Status: systemctl --user status $SERVICE_NAME"
+  say "Logs:   journalctl --user -u $SERVICE_NAME -f"
+  say "Optional: loginctl enable-linger $USER  # start without an interactive login"
+  wait_for_web || warn "the service started but the web UI is not ready yet; check the logs"
+}
+
+service_uninstall() {
+  require_systemd_user
+  systemctl --user disable --now "$SERVICE_NAME" 2>/dev/null || true
+  if command -v "$PODMAN" >/dev/null 2>&1 && container_running; then
+    "$PODMAN" stop --time 20 "$PI_CONTAINER_NAME" >/dev/null 2>&1 || true
+  fi
+  rm -f "$(service_unit_path)"
+  systemctl --user daemon-reload
+  say "Removed $SERVICE_NAME (the data volume and workspace were kept)"
+}
+
+service_status() {
+  require_systemd_user
+  systemctl --user status "$SERVICE_NAME" --no-pager || true
+}
+
+service_logs() {
+  require_systemd_user
+  exec journalctl --user -u "$SERVICE_NAME" -f
+}
+
+cmd_service() {
+  local sub="${1:-}"
+  if [ "$#" -gt 0 ]; then
+    shift
+  fi
+  case "$sub" in
+    install) service_install ;;
+    uninstall) service_uninstall ;;
+    status) service_status ;;
+    logs) service_logs ;;
+    *) die "usage: $PROGRAM service {install|uninstall|status|logs}" ;;
+  esac
+}
+
+main() {
+  local command="${1:-help}"
+  if [ "$#" -gt 0 ]; then
+    shift
+  fi
+  case "$command" in
+    init) cmd_init ;;
+    link) cmd_link ;;
+    config) cmd_config ;;
+    build) cmd_build "$@" ;;
+    pull) cmd_pull ;;
+    run) cmd_run ;;
+    start) cmd_start ;;
+    stop) cmd_stop ;;
+    restart) cmd_restart ;;
+    update) cmd_update ;;
+    status) cmd_status ;;
+    logs) cmd_logs "$@" ;;
+    shell) cmd_shell ;;
+    exec) cmd_exec "$@" ;;
+    tui) cmd_tui "$@" ;;
+    token) cmd_token ;;
+    open) cmd_open ;;
+    backup) cmd_backup "$@" ;;
+    restore) cmd_restore "$@" ;;
+    service) cmd_service "$@" ;;
+    version|--version|-v) printf '%s %s\n' "$PROGRAM" "$VERSION" ;;
+    help|--help|-h) cmd_help ;;
+    *) warn "unknown command: $command"; cmd_help; exit 1 ;;
+  esac
+}
+
+main "$@"

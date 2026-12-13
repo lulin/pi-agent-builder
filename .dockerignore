@@ -1,0 +1,14 @@
+.git
+.github
+.gitignore
+.dockerignore
+.English.md
+bin
+docs
+examples
+systemd
+bootstrap.sh
+*.md
+*.tar
+*.tar.gz
+*.tgz
