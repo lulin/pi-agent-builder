@@ -136,19 +136,23 @@ base_packages() {
   case "$PKG" in
     apt)
       printf '%s\n' git curl ca-certificates gnupg tar gzip xz-utils unzip jq ripgrep \
-        less procps openssh-client build-essential
+        fd-find less procps openssh-client build-essential
       ;;
-    zypper|dnf)
+    zypper)
       printf '%s\n' git curl ca-certificates tar gzip xz unzip jq ripgrep \
-        less procps openssh-clients gcc gcc-c++ make
+        fd less procps openssh-clients gcc gcc-c++ make
+      ;;
+    dnf)
+      printf '%s\n' git curl ca-certificates tar gzip xz unzip jq ripgrep \
+        fd-find less procps openssh-clients gcc gcc-c++ make
       ;;
     pacman)
       printf '%s\n' git curl ca-certificates tar gzip xz unzip jq ripgrep \
-        less procps openssh base-devel
+        fd less procps openssh base-devel
       ;;
     apk)
       printf '%s\n' git curl ca-certificates tar gzip xz unzip jq ripgrep \
-        less procps openssh-client build-base
+        fd less procps openssh-client build-base
       ;;
   esac
 }
@@ -194,6 +198,21 @@ ensure_python() {
   esac
   if [ "$DRY_RUN" = 0 ] && ! command -v python3 >/dev/null 2>&1; then
     die "python3 not found after installation"
+  fi
+}
+
+ensure_fd() {
+  if command -v fd >/dev/null 2>&1; then
+    return 0
+  fi
+  if command -v fdfind >/dev/null 2>&1; then
+    run mkdir -p "$HOME/.local/bin"
+    run ln -sf "$(command -v fdfind)" "$HOME/.local/bin/fd"
+    if [ "$DRY_RUN" = 0 ]; then
+      say "Linked fd -> $HOME/.local/bin/fd"
+    fi
+  elif [ "$DRY_RUN" = 0 ]; then
+    warn "fd/fdfind not found after package installation"
   fi
 }
 
@@ -398,11 +417,12 @@ add_path_block() {
 print_summary() {
   printf '\n%sAvailable tools%s\n' "$C_GREEN" "$C_RESET" >&2
   local c
-  for c in pi node npm uv rustc cargo go podman pi-web-ui; do
+  for c in pi node npm uv rustc cargo go podman fd pi-web-ui; do
     command -v "$c" >/dev/null 2>&1 || continue
     case "$c" in
       go) printf '  %-12s %s\n' "$c" "$(go version 2>/dev/null | awk '{print $3}')" >&2 ;;
       uv) printf '  %-12s %s\n' "$c" "$(uv --version 2>/dev/null | head -n1 | sed 's/^uv //')" >&2 ;;
+      fd) printf '  %-12s %s\n' "$c" "$(fd --version 2>/dev/null | head -n1 | sed 's/^fd //')" >&2 ;;
       rustc|cargo) printf '  %-12s %s\n' "$c" "$("$c" --version 2>/dev/null | awk '{print $2}')" >&2 ;;
       *) printf '  %-12s %s\n' "$c" "$("$c" --version 2>/dev/null | head -n1)" >&2 ;;
     esac
@@ -426,6 +446,7 @@ mapfile -t packages < <(base_packages)
 install_packages "${packages[@]}"
 
 ensure_python
+ensure_fd
 ensure_node
 
 export PATH="$HOME/.local/bin:$HOME/.pi/agent/bin:$HOME/.cargo/bin:$HOME/.local/go/bin:$PATH"

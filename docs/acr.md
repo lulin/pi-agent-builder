@@ -64,7 +64,9 @@ Start the first build manually. ACR clones the repository, builds the image,
 and pushes it to `<registry>/<namespace>/pi-agent:latest`.
 
 There is no `pi-vanilla` predecessor anymore. This build is standalone; do not
-configure an ordering dependency on the old three-image chain.
+configure an ordering dependency on the old three-image chain. The old
+`PI_PACKAGES` build argument is no longer used and can be removed from ACR
+rules.
 
 ### Build arguments
 
@@ -78,18 +80,23 @@ The Dockerfile exposes these arguments:
 | `PI_WEB_UI_VERSION` | `0.122.0` | `pi-web-ui` npm version |
 | `TYPEBOX_VERSION` | `1.3.27` | `typebox` version (matches Pi 1.10) |
 | `UV_VERSION` | `0.13.15` | `uv` version from PyPI |
-| `PIP_INDEX_URL` | `https://pypi.org/simple` | PyPI index for `uv`; non-default values are persisted to `/etc/uv/uv.toml` |
-| `NPM_REGISTRY` | empty | Optional global npm registry |
-| `APT_MIRROR` | empty | Optional Debian mirror (`ustc` or `tuna`) |
-| `PI_UID`, `PI_GID` | `1000` | Container user |
+| `UV_INDEX_URL` | empty | Runtime uv/pip index; writes `/etc/uv/uv.toml` and `/etc/pip.conf` |
+| `NPM_REGISTRY` | empty | Runtime global npm registry |
+| `APT_MIRROR` | empty | Runtime Debian mirror (`ustc` or `tuna`) |
+| `PI_UID`, `PI_GID` | `1000` | Image user. Set to your local `id -u` / `id -g` if the ACR image should literally run as you; otherwise `pictl` maps your host user onto 1000 with `keep-id`. |
 
-For a China-mainland build, a typical combination is:
+The three mirror arguments are applied in a final layer, after all tools are
+installed. They configure the running container, not the ACR builder; the
+builder always uses upstream registries. A typical runtime combination is:
 
 ```text
 APT_MIRROR=ustc
 NPM_REGISTRY=https://registry.npmmirror.com
-PIP_INDEX_URL=https://mirrors.ustc.edu.cn/pypi/simple
+UV_INDEX_URL=https://mirrors.ustc.edu.cn/pypi/simple
 ```
+
+`PIP_INDEX_URL` is accepted by `pictl build` as a legacy alias for
+`UV_INDEX_URL`.
 
 If the ACR build form has a **Build arguments / 构建参数** field, add them
 there. If it does not (some Personal Edition consoles), edit the `ARG` defaults
@@ -183,9 +190,9 @@ changes before committing.
 | --- | --- | --- |
 | Build fails at `FROM node:...` | ACR cannot reach Docker Hub | Use Option A/B and override `BASE_IMAGE` |
 | Build fails at `FROM python:...` | Same, for the Python image | Override `PYTHON_IMAGE` |
-| Build fails at `pip install uv` | PyPI blocked or slow | Set `PIP_INDEX_URL` to a mirror |
-| Build fails at `npm install` | npm registry blocked or slow | Set `NPM_REGISTRY` |
-| Build fails at `apt-get` | Debian mirror blocked or slow | Set `APT_MIRROR=ustc` or `tuna` |
+| Build fails at `pip install uv` | ACR cannot reach PyPI | Fix the ACR builder network; runtime mirrors are applied only after installation |
+| Build fails at `npm install` | ACR cannot reach npm | Fix the ACR builder network; runtime mirrors are applied only after installation |
+| Build fails at `apt-get` | ACR cannot reach Debian | Fix the ACR builder network; runtime mirrors are applied only after installation |
 | Build succeeds but pull is denied | Not logged in, or wrong namespace | `podman login`; check the full image reference |
 | Build rule does not trigger | GitHub authorization or branch mismatch | Re-authorize GitHub; check the branch |
 | Image runs as the wrong architecture | ACR built `linux/amd64` but the host is ARM | Use an amd64 host, or an ACR Enterprise multi-arch build |

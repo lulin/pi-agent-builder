@@ -31,7 +31,7 @@ repository now; downstream images inherit it with `FROM`.
 | uv | PyPI, pinned by `UV_VERSION` | Uses the bundled Python by default |
 | Pi | `@earendil-works/pi-coding-agent` | Official install method, pinned by `PI_VERSION` |
 | pi-web-ui | npm, pinned by `PI_WEB_UI_VERSION` | Default container entry point |
-| Tools | git, curl, jq, ripgrep, ssh, build-essential, vim, rsync | Enough for normal agent work |
+| Tools | git, curl, jq, ripgrep, fd, ssh, build-essential, vim, rsync | Enough for normal agent work |
 
 Not included on purpose: Go, Rust, Node.js alternatives, Pi extensions, and
 project-specific tools. Put those in downstream images. This keeps the base
@@ -243,6 +243,26 @@ ls -ldZ ~/pi-workspace
 podman logs pi-web-ui
 ```
 
+### Container user and host UID
+
+The image runs as a non-root user. `PI_UID` / `PI_GID` are build arguments
+(default `1000`) and are recorded as the labels `io.pictl.uid` and
+`io.pictl.gid`.
+
+- `pictl build` defaults `PI_UID` / `PI_GID` to your local `id -u` / `id -g`,
+  so a locally built image runs as you.
+- ACR cannot see your PC's UID. An ACR build uses `1000` unless you set
+  `PI_UID` / `PI_GID` in the build rule.
+- At runtime `pictl` reads those labels and uses
+  `--userns=keep-id:uid=<image-uid>,gid=<image-gid>`. Your host user is mapped
+  onto the image user, so bind mounts remain writable and the `:U` data volume
+  is owned correctly.
+- To make an ACR image literally run as your UID, add
+  `PI_UID=<your uid>` and `PI_GID=<your gid>` to the ACR build arguments.
+- `PI_CONTAINER_UID` / `PI_CONTAINER_GID` default to `auto` (read the image
+  labels). Set them to explicit numbers only if you deliberately use a
+  mismatched image.
+
 ### Networking
 
 The default is `PI_NETWORK=host`: `pi-web-ui` binds `127.0.0.1:8787` on the
@@ -286,22 +306,28 @@ defaults into `/data` on first start.
 
 ## Optional China mirrors
 
-The base build accepts optional mirror arguments. They are empty by default so
-the image also builds outside China:
+The base build accepts optional **runtime** mirror arguments. They are applied
+in a final layer, after every tool has been installed, so a slow domestic mirror
+cannot break the ACR build. They are empty by default:
 
 | Build arg | Values | Effect |
 |---|---|---|
-| `APT_MIRROR` | `ustc`, `tuna`, empty | Rewrites Debian sources before `apt-get` |
-| `NPM_REGISTRY` | URL, empty | Writes the global npm registry (build and runtime) |
-| `PIP_INDEX_URL` | URL, default `https://pypi.org/simple` | Used by `pip install uv`; non-default values are persisted to `/etc/uv/uv.toml` |
+| `APT_MIRROR` | `ustc`, `tuna`, empty | Rewrites Debian sources for later in-container apt use |
+| `NPM_REGISTRY` | URL, empty | Writes the global npm registry for runtime npm use |
+| `UV_INDEX_URL` | URL, empty | Writes `/etc/uv/uv.toml` and `/etc/pip.conf` for runtime uv/pip use |
 
 Example ACR build args:
 
 ```text
 APT_MIRROR=ustc
 NPM_REGISTRY=https://registry.npmmirror.com
-PIP_INDEX_URL=https://mirrors.ustc.edu.cn/pypi/simple
+UV_INDEX_URL=https://mirrors.ustc.edu.cn/pypi/simple
 ```
+
+These arguments do **not** change where the ACR build downloads from; ACR uses
+the upstream apt/npm/PyPI registries. They only configure the running container.
+`pictl build` also accepts `PIP_INDEX_URL` as a legacy alias for
+`UV_INDEX_URL`.
 
 ## Security notes
 

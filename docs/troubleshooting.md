@@ -87,6 +87,22 @@ podman run --rm -v "$HOME/pi-data:/data:Z" --userns=keep-id:uid=1000,gid=1000 \
   localhost/pi-agent:latest id
 ```
 
+## Bind-mounted files have the wrong owner
+
+`PI_CONTAINER_UID` and `PI_CONTAINER_GID` default to `auto`. `pictl` reads the
+image labels `io.pictl.uid` / `io.pictl.gid` and maps your host user onto that
+UID/GID with `keep-id`. Check them with:
+
+```bash
+podman image inspect --format '{{index .Config.Labels "io.pictl.uid"}}' "$PI_IMAGE"
+podman image inspect --format '{{index .Config.Labels "io.pictl.gid"}}' "$PI_IMAGE"
+./bin/pictl config
+```
+
+If you set a numeric `PI_CONTAINER_UID` that does not match the image, files in
+the bind mount can be owned by the wrong UID. Set it back to `auto` or rebuild
+with matching `PI_UID`/`PI_GID` build arguments.
+
 ## `--userns=keep-id:uid=...` is unsupported
 
 The wrapper requires Podman >= 4.3 for the `uid=`/`gid=` form of `keep-id`. Check:

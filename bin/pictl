@@ -46,8 +46,8 @@ unset __name __PICTL_OVERRIDES
 : "${PI_SELINUX:=auto}"
 : "${PI_SELINUX_MODE:=Z}"
 : "${PI_USERNS:=auto}"
-: "${PI_CONTAINER_UID:=1000}"
-: "${PI_CONTAINER_GID:=1000}"
+: "${PI_CONTAINER_UID:=auto}"
+: "${PI_CONTAINER_GID:=auto}"
 : "${PI_LOG_TAIL:=200}"
 : "${PODMAN:=podman}"
 
@@ -103,10 +103,12 @@ validate_config() {
     *) die "PI_SELINUX_MODE must be 'Z' or 'z' (got '$PI_SELINUX_MODE')" ;;
   esac
   case "$PI_CONTAINER_UID" in
-    ''|*[!0-9]*) die "PI_CONTAINER_UID must be a number" ;;
+    ''|auto) ;;
+    *[!0-9]*) die "PI_CONTAINER_UID must be 'auto' or a number" ;;
   esac
   case "$PI_CONTAINER_GID" in
-    ''|*[!0-9]*) die "PI_CONTAINER_GID must be a number" ;;
+    ''|auto) ;;
+    *[!0-9]*) die "PI_CONTAINER_GID must be 'auto' or a number" ;;
   esac
 }
 
@@ -243,6 +245,21 @@ is_non_loopback() {
   esac
 }
 
+resolve_image_ids() {
+  local uid="${PI_CONTAINER_UID:-auto}"
+  local gid="${PI_CONTAINER_GID:-auto}"
+  if [ "$uid" = "auto" ] || [ "$gid" = "auto" ]; then
+    local label_uid label_gid
+    label_uid="$("$PODMAN" image inspect --format '{{index .Config.Labels "io.pictl.uid"}}' "$PI_IMAGE" 2>/dev/null || true)"
+    label_gid="$("$PODMAN" image inspect --format '{{index .Config.Labels "io.pictl.gid"}}' "$PI_IMAGE" 2>/dev/null || true)"
+    case "$label_uid" in ''|*[!0-9]*) label_uid=1000 ;; esac
+    case "$label_gid" in ''|*[!0-9]*) label_gid=1000 ;; esac
+    if [ "$uid" = "auto" ]; then uid="$label_uid"; fi
+    if [ "$gid" = "auto" ]; then gid="$label_gid"; fi
+  fi
+  printf '%s %s' "$uid" "$gid"
+}
+
 build_base_args() {
   BASE_ARGS=()
   if [ -f "$CONTAINER_ENV_FILE" ]; then
@@ -265,7 +282,9 @@ build_base_args() {
   case "$PI_USERNS" in
     auto)
       if [ "$PODMAN_ROOTLESS" = "true" ]; then
-        BASE_ARGS+=(--userns="keep-id:uid=${PI_CONTAINER_UID},gid=${PI_CONTAINER_GID}")
+        local image_ids
+        image_ids="$(resolve_image_ids)"
+        BASE_ARGS+=(--userns="keep-id:uid=${image_ids%% *},gid=${image_ids#* }")
       fi
       ;;
     none|"") ;;
@@ -486,6 +505,8 @@ cmd_config() {
   fi
   printf 'PI_SELINUX:         %s (mode %s)\n' "$PI_SELINUX" "$PI_SELINUX_MODE"
   printf 'PI_USERNS:          %s\n' "$PI_USERNS"
+  printf 'PI_CONTAINER_UID:   %s\n' "$PI_CONTAINER_UID"
+  printf 'PI_CONTAINER_GID:   %s\n' "$PI_CONTAINER_GID"
   printf 'PODMAN:             %s\n' "$PODMAN"
 }
 
@@ -498,6 +519,23 @@ cmd_build() {
   local args=()
   local pair
   local pairs=()
+  local build_uid="${PI_UID:-}"
+  local build_gid="${PI_GID:-}"
+
+  if [ -z "$build_uid" ]; then
+    if [ "${PI_CONTAINER_UID:-auto}" = "auto" ]; then
+      build_uid="$(id -u)"
+    else
+      build_uid="$PI_CONTAINER_UID"
+    fi
+  fi
+  if [ -z "$build_gid" ]; then
+    if [ "${PI_CONTAINER_GID:-auto}" = "auto" ]; then
+      build_gid="$(id -g)"
+    else
+      build_gid="$PI_CONTAINER_GID"
+    fi
+  fi
 
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -524,11 +562,11 @@ cmd_build() {
     "PI_WEB_UI_VERSION=${PI_WEB_UI_VERSION:-}"
     "TYPEBOX_VERSION=${TYPEBOX_VERSION:-}"
     "UV_VERSION=${UV_VERSION:-}"
-    "PIP_INDEX_URL=${PIP_INDEX_URL:-}"
+    "UV_INDEX_URL=${UV_INDEX_URL:-${PIP_INDEX_URL:-}}"
     "NPM_REGISTRY=${NPM_REGISTRY:-}"
     "APT_MIRROR=${APT_MIRROR:-}"
-    "PI_UID=${PI_CONTAINER_UID}"
-    "PI_GID=${PI_CONTAINER_GID}"
+    "PI_UID=${build_uid}"
+    "PI_GID=${build_gid}"
   )
   for pair in "${pairs[@]}"; do
     if [ -n "${pair#*=}" ]; then

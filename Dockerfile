@@ -29,7 +29,7 @@ ARG PI_VERSION=1.10.0
 ARG PI_WEB_UI_VERSION=0.122.0
 ARG TYPEBOX_VERSION=1.3.27
 ARG UV_VERSION=0.13.15
-ARG PIP_INDEX_URL=https://pypi.org/simple
+ARG UV_INDEX_URL=
 ARG NPM_REGISTRY=
 ARG APT_MIRROR=
 ARG PI_UID=1000
@@ -39,7 +39,9 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 LABEL org.opencontainers.image.title="pi-agent" \
       org.opencontainers.image.description="Pi coding agent base layer with Python, uv, and pi-web-ui" \
-      org.opencontainers.image.source="https://github.com/lulin/pi-agent-builder"
+      org.opencontainers.image.source="https://github.com/lulin/pi-agent-builder" \
+      io.pictl.uid="${PI_UID}" \
+      io.pictl.gid="${PI_GID}"
 
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_NO_CACHE_DIR=1 \
@@ -47,31 +49,17 @@ ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
     NPM_CONFIG_FUND=false \
     NPM_CONFIG_AUDIT=false
 
-# Optional Debian mirror for build-time apt access.
-# Values: empty (default, deb.debian.org), ustc, tuna.
+# Build-time apt uses the upstream Debian mirrors. Runtime mirrors are applied
+# later, after all tools have been installed, because the ACR builder has
+# reliable network access while the local runtime may need a domestic mirror.
 RUN set -eux; \
-    mirror=""; \
-    case "${APT_MIRROR}" in \
-      "") ;; \
-      ustc) mirror="mirrors.ustc.edu.cn" ;; \
-      tuna) mirror="mirrors.tuna.tsinghua.edu.cn" ;; \
-      *) echo "unknown APT_MIRROR: ${APT_MIRROR} (expected: ustc, tuna or empty)" >&2; exit 1 ;; \
-    esac; \
-    if [ -n "$mirror" ]; then \
-      for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.sources; do \
-        [ -f "$f" ] || continue; \
-        sed -i "s|deb.debian.org|${mirror}|g; s|security.debian.org|${mirror}|g" "$f"; \
-      done; \
-      echo "apt mirror: $mirror"; \
-    else \
-      echo "apt mirror: upstream (deb.debian.org)"; \
-    fi; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
       bash \
       build-essential \
       ca-certificates \
       curl \
+      fd-find \
       git \
       jq \
       less \
@@ -85,37 +73,20 @@ RUN set -eux; \
       vim-tiny \
       wget \
       xz-utils; \
-    rm -rf /var/lib/apt/lists/*
-
-# Optional npm registry. If set, it is written to the global npmrc and applies
-# both to the installs below and to runtime npm use.
-RUN set -eux; \
-    if [ -n "${NPM_REGISTRY}" ]; then \
-      npm config set --location=global registry "${NPM_REGISTRY}"; \
-      echo "npm registry: ${NPM_REGISTRY}"; \
-    else \
-      echo "npm registry: upstream (registry.npmjs.org)"; \
+    if ! command -v fd >/dev/null 2>&1 && command -v fdfind >/dev/null 2>&1; then \
+      ln -s "$(command -v fdfind)" /usr/local/bin/fd; \
     fi; \
-    npm config get registry
+    rm -rf /var/lib/apt/lists/*
 
 # Latest stable Python (3.15 at the time of writing), copied from the official
 # Python image. Override PYTHON_IMAGE to use 3.14, an ACR mirror, etc.
 COPY --from=python /usr/local /usr/local
 
 # uv is installed from PyPI so the build does not depend on GitHub releases.
+# Use upstream PyPI here; runtime mirrors are configured after installations.
 RUN python3 --version \
- && pip install --no-cache-dir --index-url "${PIP_INDEX_URL}" "uv==${UV_VERSION}" \
+ && pip install --no-cache-dir "uv==${UV_VERSION}" \
  && uv --version
-
-# If a non-default PyPI index was used, persist it as uv's system-wide config
-# so later `uv` runs in the container use the same mirror.
-RUN set -eux; \
-    if [ "${PIP_INDEX_URL}" != "https://pypi.org/simple" ]; then \
-      mkdir -p /etc/uv; \
-      printf '[[index]]\nurl = "%s"\ndefault = true\n' "${PIP_INDEX_URL}" > /etc/uv/uv.toml; \
-      chmod 0644 /etc/uv/uv.toml; \
-      echo "uv index: ${PIP_INDEX_URL}"; \
-    fi
 
 # Run as an unprivileged user with a fixed UID/GID. pictl maps the host user
 # onto this UID with `podman --userns=keep-id:uid=...,gid=...`.
@@ -156,6 +127,38 @@ RUN npm install --global \
       "pi-web-ui@${PI_WEB_UI_VERSION}" \
  && npm cache clean --force \
  && pi-web-ui --version
+
+# Runtime mirror configuration. This runs only after every tool is installed,
+# so a slow or unavailable domestic mirror cannot break the ACR build.
+# Values: APT_MIRROR=ustc|tuna|empty, NPM_REGISTRY=<url>|empty,
+#         UV_INDEX_URL=<url>|empty.
+RUN set -eux; \
+    mirror=""; \
+    case "${APT_MIRROR}" in \
+      "") ;; \
+      ustc) mirror="mirrors.ustc.edu.cn" ;; \
+      tuna) mirror="mirrors.tuna.tsinghua.edu.cn" ;; \
+      *) echo "unknown APT_MIRROR: ${APT_MIRROR} (expected: ustc, tuna or empty)" >&2; exit 1 ;; \
+    esac; \
+    if [ -n "$mirror" ]; then \
+      for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.sources; do \
+        [ -f "$f" ] || continue; \
+        sed -i "s|deb.debian.org|${mirror}|g; s|security.debian.org|${mirror}|g" "$f"; \
+      done; \
+      echo "runtime apt mirror: $mirror"; \
+    fi; \
+    if [ -n "${NPM_REGISTRY}" ]; then \
+      npm config set --location=global registry "${NPM_REGISTRY}"; \
+      echo "runtime npm registry: ${NPM_REGISTRY}"; \
+    fi; \
+    if [ -n "${UV_INDEX_URL}" ]; then \
+      mkdir -p /etc/uv; \
+      printf '[[index]]\nurl = "%s"\ndefault = true\n' "${UV_INDEX_URL}" > /etc/uv/uv.toml; \
+      chmod 0644 /etc/uv/uv.toml; \
+      printf '[global]\nindex-url = %s\n' "${UV_INDEX_URL}" > /etc/pip.conf; \
+      chmod 0644 /etc/pip.conf; \
+      echo "runtime uv/pip index: ${UV_INDEX_URL}"; \
+    fi
 
 COPY docker/entrypoint.sh /usr/local/bin/pi-entrypoint
 RUN chmod 0755 /usr/local/bin/pi-entrypoint
