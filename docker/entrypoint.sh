@@ -14,10 +14,11 @@ done
 
 # Seed a Cargo mirror only when the user has not configured one. This keeps the
 # persistent home volume useful for a later `rustup`/`cargo` install.
-if [ -n "${CARGO_MIRROR_URL:-}" ] && [ ! -f "$HOME/.cargo/config.toml" ]; then
-  mkdir -p "$HOME/.cargo"
+cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+if [ -n "${CARGO_MIRROR_URL:-}" ] && [ ! -f "$cargo_home/config.toml" ]; then
+  mkdir -p "$cargo_home"
   printf '[source.crates-io]\nreplace-with = "mirror"\n\n[source.mirror]\nregistry = "%s"\n' \
-    "$CARGO_MIRROR_URL" > "$HOME/.cargo/config.toml"
+    "$CARGO_MIRROR_URL" > "$cargo_home/config.toml"
 fi
 
 if [ "$#" -gt 0 ]; then

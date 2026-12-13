@@ -143,7 +143,8 @@ cd ~/Agentic                # Pi has no global cwd setting; this is the conventi
 pi
 ```
 
-`pictl init` creates `~/Agentic` and the web workspace `~/Agentic/PWU`.
+`pictl init` creates `~/Agentic`, the default TUI workspace, and the web
+workspace `~/Agentic/PWU`.
 
 Optional browser UI on the host:
 
@@ -168,7 +169,7 @@ your host user to UID/GID 1000, handles SELinux labels, and supervises the
 `pi-web-ui` process.
 
 ```text
-pictl init                 create ~/.config/pictl/ and ~/Agentic/PWU
+pictl init                 create ~/.config/pictl/, ~/Agentic, and the workspaces
 pictl link                 symlink this script to ~/.local/bin/pictl
 pictl config               show the effective configuration
 pictl build [--push]       build the image locally
@@ -183,6 +184,7 @@ pictl open                 open the Web UI
 pictl token                print the generated token, if the bind is non-loopback
 pictl shell                bash inside the running container
 pictl exec CMD [ARGS...]   run one command inside the container
+pictl                      open TUI in PI_TUI_WORKSPACE (default ~/Agentic)
 pictl tui [DIR] [-- ...]   one-shot `pi` TUI container with --rm
 pictl backup [FILE]        archive the /data volume or directory
 pictl restore FILE         restore an archive
@@ -207,8 +209,12 @@ Start a disposable `pi` session in any project directory, using the same
 persistent credentials as the web UI:
 
 ```bash
+# no argument: TUI in the default TUI workspace (~/Agentic)
+pictl
+
+# current directory
 cd ~/Agentic/some-project
-/path/to/pi-agent-builder/bin/pictl tui
+pictl tui
 
 # explicit directory and Pi arguments
 /path/to/pi-agent-builder/bin/pictl tui ~/Agentic/other -- --model anthropic/claude-sonnet-4-5
@@ -230,6 +236,11 @@ The container itself is disposable (`--rm`); the `pictl-data` volume at `/data`
 keeps Pi config, credentials, and sessions. It can run while the web UI
 container is running. Use `-- --continue` or `/resume` inside Pi to restore a
 conversation.
+
+`pictl` with no arguments uses `PI_TUI_WORKSPACE` (default `~/Agentic`).
+`pictl tui` without a directory uses the current directory; `pictl tui DIR`
+uses `DIR`. All of them mount the selected directory at the same absolute path
+inside the container.
 
 `pictl shell` and `pictl exec` are different: they enter the running web UI
 container at its `PI_WORKSPACE` path (default `~/Agentic/PWU`), not your host
@@ -425,9 +436,9 @@ Each rootless Podman user has their own image store, so every user who runs
 
 | What | Default | Where it lives |
 |---|---|---|
-| Pi general workspace | `~/Agentic` | Host directory; run `cd ~/Agentic` for a host Pi session |
+| Pi general workspace | `~/Agentic` | Host directory; used by `pictl` with no args, and by host Pi after `cd ~/Agentic` |
 | pi-web-ui workspace | `~/Agentic/PWU` | Host bind mount at the same absolute path |
-| TUI workspace | selected `pictl tui` directory | Same absolute path inside the container |
+| TUI workspace | `pictl`: `PI_TUI_WORKSPACE` (`~/Agentic`); `pictl tui`: current/`DIR` | Same absolute path inside the container |
 | Pi agent dir (config + sessions) | Podman volume `pictl-data` | `/data/pi-agent` (`PI_CODING_AGENT_DIR`) |
 | pi-web-ui state | `pictl-data` | `/data/pi-web` |
 | Container `HOME` | `pictl-data` | `/data/home` (git/npm/ssh config and user tools persist) |

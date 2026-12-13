@@ -7,7 +7,7 @@ SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 SCRIPT_DIR="$(cd -- "$(dirname -- "$SCRIPT_PATH")" && pwd)"
 REPO_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 PROGRAM="${0##*/}"
-VERSION="0.4.0"
+VERSION="0.5.0"
 
 CONFIG_DIR="${PICTL_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/pictl}"
 CONFIG_FILE="${PICTL_CONFIG:-$CONFIG_DIR/config.env}"
@@ -42,6 +42,7 @@ unset __name __PICTL_OVERRIDES
 : "${PI_WEB_BIND:=127.0.0.1}"
 : "${PI_NETWORK:=host}"
 : "${PI_WORKSPACE:=$HOME/Agentic/PWU}"
+: "${PI_TUI_WORKSPACE:=$HOME/Agentic}"
 : "${PI_DATA_VOLUME:=pictl-data}"
 : "${PI_SELINUX:=auto}"
 : "${PI_SELINUX_MODE:=z}"
@@ -399,6 +400,7 @@ Daily use:
   token                Print the generated access token, if any
 
 Interactive:
+  (no command)         Open the TUI in PI_TUI_WORKSPACE (default ~/Agentic)
   shell                Open a bash shell in the running container
   exec CMD [ARGS...]   Run a command in the running container
   tui [DIR] [-- ARGS]  Start a one-shot `pi` TUI container in DIR (--rm)
@@ -429,10 +431,11 @@ EOF
 }
 
 cmd_init() {
-  local ws
+  local ws tui_ws
   mkdir -p "$CONFIG_DIR"
   ws="$(normalize_path "$PI_WORKSPACE")"
-  mkdir -p "$HOME/Agentic" "$ws"
+  tui_ws="$(normalize_path "$PI_TUI_WORKSPACE")"
+  mkdir -p "$HOME/Agentic" "$ws" "$tui_ws"
 
   if [ -f "$CONFIG_FILE" ]; then
     say "Config already exists: $CONFIG_FILE"
@@ -446,6 +449,7 @@ cmd_init() {
       printf 'PI_WEB_BIND=%q\n' "$PI_WEB_BIND"
       printf 'PI_NETWORK=%q\n' "$PI_NETWORK"
       printf 'PI_WORKSPACE=%q\n' "$ws"
+      printf 'PI_TUI_WORKSPACE=%q\n' "$tui_ws"
       printf 'PI_DATA_VOLUME=%q\n' "$PI_DATA_VOLUME"
       printf '# PI_DATA_DIR=%q\n' "$HOME/pi-data"
       printf 'PI_SELINUX=%q\n' "$PI_SELINUX"
@@ -503,6 +507,7 @@ cmd_config() {
   printf 'PI_WEB_BIND:        %s\n' "$PI_WEB_BIND"
   printf 'PI_WEB_PORT:        %s\n' "$PI_WEB_PORT"
   printf 'PI_WORKSPACE:       %s\n' "$PI_WORKSPACE"
+  printf 'PI_TUI_WORKSPACE:   %s\n' "$PI_TUI_WORKSPACE"
   if [ -n "${PI_DATA_DIR:-}" ]; then
     printf 'PI_DATA_DIR:        %s\n' "$PI_DATA_DIR"
   else
@@ -979,10 +984,15 @@ cmd_service() {
 }
 
 main() {
-  local command="${1:-help}"
-  if [ "$#" -gt 0 ]; then
-    shift
+  local command default_dir
+  if [ "$#" -eq 0 ]; then
+    default_dir="$(normalize_path "$PI_TUI_WORKSPACE")"
+    mkdir -p "$default_dir"
+    cmd_tui "$default_dir"
+    return 0
   fi
+  command="$1"
+  shift
   case "$command" in
     init) cmd_init ;;
     link) cmd_link ;;
