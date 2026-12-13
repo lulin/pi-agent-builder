@@ -25,6 +25,7 @@ OPT_BUILD=0
 OPT_NO_PULL=0
 OPT_SERVICE=0
 OPT_YES=0
+OPT_MIGRATE=0
 
 say() { printf '%s\n' "$*" >&2; }
 die() { say "$PROGRAM: $*"; exit 1; }
@@ -40,11 +41,12 @@ Usage:
 Options:
   --image REF           Image reference pictl should use; written to config
   --source-image REF    Pull/tag REF as the expected image (tag mismatch)
-  --pull                Pull the exact image if missing (non-interactive)
+  --pull                Pull/refresh the exact image (also when present)
   --build               Build the image locally if missing (requires repo)
   --no-pull             Never pull; print instructions instead
   --service             Install and start the systemd user unit
   --yes, -y             Non-interactive; pull a missing image
+  --migrate             Migrate legacy config defaults from older setups
   --bin-dir DIR         Install directory (default ~/.local/bin)
   --ref REF             Git ref for curl installs (default main)
   --repo OWNER/REPO     GitHub repo for curl installs
@@ -75,6 +77,7 @@ while [ "$#" -gt 0 ]; do
     --no-pull) OPT_NO_PULL=1; shift ;;
     --service) OPT_SERVICE=1; shift ;;
     --yes|-y) OPT_YES=1; shift ;;
+    --migrate) OPT_MIGRATE=1; shift ;;
     --bin-dir)
       [ "$#" -ge 2 ] || die "--bin-dir needs a value"
       BIN_DIR="$2"
@@ -104,6 +107,8 @@ while [ "$#" -gt 0 ]; do
       ;;
   esac
 done
+
+[ "$OPT_PULL" = 1 ] && [ "$OPT_NO_PULL" = 1 ] && die "--pull and --no-pull are mutually exclusive"
 
 [ -n "${HOME:-}" ] || die "HOME is not set"
 [ "$(id -u)" -ne 0 ] || die "run as a normal user, not root (rootless Podman is required)"
@@ -276,9 +281,92 @@ update_config_image() {
   chmod 600 "$CONFIG_FILE" 2>/dev/null || true
 }
 
+update_config_value() {
+  key="$1"
+  value="$2"
+  tmp="$(mktemp "${TMPDIR:-/tmp}/pictl-config.XXXXXX")" || die "mktemp failed"
+  awk -v key="$key" -v val="$value" '
+    BEGIN { done = 0 }
+    $0 ~ "^[[:space:]]*(export[[:space:]]+)?" key "=" {
+      if (!done) {
+        print key "=" val
+        done = 1
+      }
+      next
+    }
+    { print }
+    END {
+      if (!done) {
+        print key "=" val
+      }
+    }
+  ' "$CONFIG_FILE" > "$tmp" || die "failed to update $CONFIG_FILE"
+  mv -f "$tmp" "$CONFIG_FILE" || die "failed to replace $CONFIG_FILE"
+  chmod 600 "$CONFIG_FILE" 2>/dev/null || true
+}
+
+remove_config_key() {
+  key="$1"
+  tmp="$(mktemp "${TMPDIR:-/tmp}/pictl-config.XXXXXX")" || die "mktemp failed"
+  awk -v key="$key" '
+    $0 ~ "^[[:space:]]*(export[[:space:]]+)?" key "=" { next }
+    { print }
+  ' "$CONFIG_FILE" > "$tmp" || die "failed to update $CONFIG_FILE"
+  mv -f "$tmp" "$CONFIG_FILE" || die "failed to replace $CONFIG_FILE"
+  chmod 600 "$CONFIG_FILE" 2>/dev/null || true
+}
+
+migrate_config() {
+  migrated=0
+  ws="$(read_config_value PI_WORKSPACE)"
+  if [ -z "$ws" ] || [ "${ws%/}" = "$HOME/pi-workspace" ]; then
+    update_config_value PI_WORKSPACE "$HOME/Agentic/PWU"
+    say "Migrated PI_WORKSPACE to $HOME/Agentic/PWU"
+    migrated=1
+    if [ -d "$HOME/pi-workspace" ]; then
+      say "Old workspace still exists at $HOME/pi-workspace; move files manually if needed."
+    fi
+  fi
+
+  mode="$(read_config_value PI_SELINUX_MODE)"
+  if [ "$mode" = "Z" ]; then
+    update_config_value PI_SELINUX_MODE z
+    say "Migrated PI_SELINUX_MODE from Z (private) to z (shared)."
+    migrated=1
+  fi
+
+  if grep -Eq '^[[:space:]]*(export[[:space:]]+)?PI_WORKSPACE_VOLUME=' "$CONFIG_FILE" 2>/dev/null; then
+    remove_config_key PI_WORKSPACE_VOLUME
+    say "Removed PI_WORKSPACE_VOLUME; the workspace is now a host bind mount (the old volume is not deleted)."
+    migrated=1
+  fi
+
+  mkdir -p "$HOME/Agentic" "$HOME/Agentic/PWU"
+  if [ "$migrated" = 0 ]; then
+    say "No legacy config values needed migration."
+  fi
+}
+
+warn_legacy_config() {
+  legacy=0
+  ws="$(read_config_value PI_WORKSPACE)"
+  [ "${ws%/}" = "$HOME/pi-workspace" ] && legacy=1
+  [ "$(read_config_value PI_SELINUX_MODE)" = "Z" ] && legacy=1
+  grep -Eq '^[[:space:]]*(export[[:space:]]+)?PI_WORKSPACE_VOLUME=' "$CONFIG_FILE" 2>/dev/null && legacy=1
+  if [ "$legacy" = 1 ]; then
+    say "Legacy config defaults detected. Rerun with --migrate to update them."
+  fi
+}
+
 if [ "$IMAGE" != "$current_image" ]; then
   update_config_image "$IMAGE"
   say "Configured PI_IMAGE=$IMAGE"
+fi
+
+if [ "$OPT_MIGRATE" = 1 ]; then
+  migrate_config
+else
+  warn_legacy_config
 fi
 
 say "Expected image: $IMAGE"
@@ -321,6 +409,10 @@ local_candidates() {
 
 if image_exists "$IMAGE"; then
   say "Image is already present: $IMAGE"
+  if [ "$OPT_PULL" = 1 ]; then
+    say "Refreshing image: $IMAGE"
+    podman pull "$IMAGE" || die "podman pull failed: $IMAGE"
+  fi
 else
   say "Image is missing locally: $IMAGE"
 

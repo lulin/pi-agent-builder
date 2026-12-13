@@ -75,11 +75,12 @@ Useful flags:
 ```text
 --image REF           expected image; written to config
 --source-image REF    pull/tag REF as the expected image
---pull                pull the exact image if missing
+--pull                pull/refresh the exact image (also when present)
 --build               build locally if missing (requires repo)
 --no-pull             print instructions instead of pulling
 --service             install and start the systemd user unit
 --yes                 non-interactive pull
+--migrate             migrate legacy config defaults from older setups
 ```
 
 Or install without cloning:
@@ -287,6 +288,49 @@ directly. It starts at login and stops at logout unless lingering is enabled:
 ```bash
 loginctl enable-linger "$USER"
 ```
+
+## Upgrading an existing install
+
+If you installed an earlier version with `setup.sh`, install the latest
+launcher, refresh the image, and migrate legacy config defaults in one run:
+
+```bash
+./setup.sh \
+  --image registry.cn-hangzhou.aliyuncs.com/your-namespace/pi-agent:latest \
+  --pull \
+  --migrate
+```
+
+Add `--service` if the systemd user unit is already installed; that restarts it
+with the new image:
+
+```bash
+./setup.sh ... --pull --migrate --service
+```
+
+If you start the web container manually instead, run `pictl restart` after the
+image refresh so the new image is used.
+
+What the upgrade does:
+
+- Replaces `~/.local/bin/pictl` with the current launcher.
+- `--pull` pulls the image even when that tag already exists locally. Without
+  it, `setup.sh` would consider the old local image sufficient.
+- `--migrate` changes legacy defaults:
+  - `PI_WORKSPACE=~/pi-workspace` becomes `~/Agentic/PWU`
+  - `PI_SELINUX_MODE=Z` becomes `z` (shared label)
+  - removes `PI_WORKSPACE_VOLUME`, which is no longer supported
+- Creates `~/Agentic` and `~/Agentic/PWU`.
+- Keeps the `pictl-data` volume; Pi auth, settings, and sessions are not
+  deleted.
+
+Without `--migrate`, the script upgrades `pictl` and prints a warning when it
+finds legacy values, but leaves `config.env` untouched.
+
+The old workspace is not moved automatically. If `~/pi-workspace` contains
+files, move them to `~/Agentic/PWU` yourself. Old TUI sessions remain under the
+`--workspace--` session folder; new TUI sessions are grouped by the real
+project path.
 
 ## Porting `pictl` to another machine
 
