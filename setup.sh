@@ -319,9 +319,9 @@ remove_config_key() {
 migrate_config() {
   migrated=0
   ws="$(read_config_value PI_WORKSPACE)"
-  if [ -z "$ws" ] || [ "${ws%/}" = "$HOME/pi-workspace" ]; then
-    update_config_value PI_WORKSPACE "$HOME/Agentic/PWU"
-    say "Migrated PI_WORKSPACE to $HOME/Agentic/PWU"
+  if [ -z "$ws" ] || [ "${ws%/}" = "$HOME/pi-workspace" ] || [ "${ws%/}" = "$HOME/Agentic/PWU" ]; then
+    update_config_value PI_WORKSPACE "$HOME/Agentic"
+    say "Migrated PI_WORKSPACE to $HOME/Agentic"
     migrated=1
     if [ -d "$HOME/pi-workspace" ]; then
       say "Old workspace still exists at $HOME/pi-workspace; move files manually if needed."
@@ -341,7 +341,7 @@ migrate_config() {
     migrated=1
   fi
 
-  mkdir -p "$HOME/Agentic" "$HOME/Agentic/PWU"
+  mkdir -p "$HOME/Agentic"
   if [ "$migrated" = 0 ]; then
     say "No legacy config values needed migration."
   fi

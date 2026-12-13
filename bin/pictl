@@ -41,7 +41,7 @@ unset __name __PICTL_OVERRIDES
 : "${PI_WEB_HOST:=127.0.0.1}"
 : "${PI_WEB_BIND:=127.0.0.1}"
 : "${PI_NETWORK:=host}"
-: "${PI_WORKSPACE:=$HOME/Agentic/PWU}"
+: "${PI_WORKSPACE:=$HOME/Agentic}"
 : "${PI_TUI_WORKSPACE:=$HOME/Agentic}"
 : "${PI_DATA_VOLUME:=pictl-data}"
 : "${PI_SELINUX:=auto}"
@@ -724,9 +724,9 @@ migrate_config() {
   local ws mode
   [ -f "$CONFIG_FILE" ] || return 0
   ws="$(config_value PI_WORKSPACE)"
-  if [ -z "$ws" ] || [ "${ws%/}" = "$HOME/pi-workspace" ]; then
-    update_config_value PI_WORKSPACE "$HOME/Agentic/PWU"
-    say "Migrated PI_WORKSPACE to $HOME/Agentic/PWU"
+  if [ -z "$ws" ] || [ "${ws%/}" = "$HOME/pi-workspace" ] || [ "${ws%/}" = "$HOME/Agentic/PWU" ]; then
+    update_config_value PI_WORKSPACE "$HOME/Agentic"
+    say "Migrated PI_WORKSPACE to $HOME/Agentic"
     if [ -d "$HOME/pi-workspace" ]; then
       say "Old workspace still exists at $HOME/pi-workspace; move files manually if needed."
     fi
@@ -740,7 +740,7 @@ migrate_config() {
     remove_config_key PI_WORKSPACE_VOLUME
     say "Removed PI_WORKSPACE_VOLUME; the workspace is now a host bind mount."
   fi
-  mkdir -p "$HOME/Agentic" "$HOME/Agentic/PWU"
+  mkdir -p "$HOME/Agentic"
 }
 
 cmd_update() {

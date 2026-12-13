@@ -44,7 +44,7 @@ The wrapper adds `:z` automatically when SELinux is enforcing. If a mount still 
 
 ```bash
 getenforce
-ls -ldZ ~/Agentic/PWU
+ls -ldZ ~/Agentic
 podman logs pi-web-ui
 ausearch -m avc -ts recent 2>/dev/null | tail
 ```
@@ -53,7 +53,7 @@ Try a dedicated workspace path (not `$HOME`), then:
 
 ```bash
 ./bin/pictl stop
-PI_WORKSPACE=$HOME/Agentic/PWU ./bin/pictl start
+PI_WORKSPACE=$HOME/Agentic ./bin/pictl start
 ```
 
 Controls:
@@ -193,7 +193,7 @@ podman run --rm -it \
   --network=host \
   --env PI_WEB_HOST=127.0.0.1 \
   --env PI_WEB_PORT=8787 \
-  -v "$HOME/Agentic/PWU:$HOME/Agentic/PWU:z" \
+  -v "$HOME/Agentic:$HOME/Agentic:z" \
   -v pictl-data:/data \
   localhost/pi-agent:latest pi-web-ui --help
 ```
@@ -235,7 +235,7 @@ Use ACR as described in [acr.md](acr.md). If even ACR is slow, build locally onc
 ./bin/pictl service uninstall
 podman rm -f pi-web-ui
 podman volume rm pictl-data      # deletes Pi credentials and UI state
-rm -rf ~/Agentic/PWU             # deletes the workspace
+rm -rf ~/Agentic             # deletes the workspace
 ```
 
 The workspace is a normal directory; remove it only if you do not need its files.

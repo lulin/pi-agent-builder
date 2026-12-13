@@ -113,7 +113,7 @@ Manual equivalent:
 
 `pictl service install` creates the systemd **user** unit `pictl.service` and
 starts it at every desktop login. The container data lives in the Podman volume
-`pictl-data`; the workspace defaults to `~/Agentic/PWU`.
+`pictl-data`; the workspace defaults to `~/Agentic`.
 
 If Podman is not installed yet, install it with your distribution (for
 example `sudo zypper install podman`). `setup.sh` needs Podman; it does not
@@ -234,7 +234,7 @@ uses `DIR`. All of them mount the selected directory at the same absolute path
 inside the container.
 
 `pictl shell` and `pictl exec` are different: they enter the running web UI
-container at its `PI_WORKSPACE` path (default `~/Agentic/PWU`), not your host
+container at its `PI_WORKSPACE` path (default `~/Agentic`), not your host
 shell's current directory. Use `pictl tui` when you want the current project.
 
 ### Pi sessions and `--rm`
@@ -321,10 +321,10 @@ What the upgrade does:
 - `--pull` pulls the image even when that tag already exists locally. Without
   it, `setup.sh` would consider the old local image sufficient.
 - `--migrate` changes legacy defaults:
-  - `PI_WORKSPACE=~/pi-workspace` becomes `~/Agentic/PWU`
+  - `PI_WORKSPACE=~/pi-workspace` becomes `~/Agentic`
   - `PI_SELINUX_MODE=Z` becomes `z` (shared label)
   - removes `PI_WORKSPACE_VOLUME`, which is no longer supported
-- Creates `~/Agentic` and `~/Agentic/PWU`.
+- Creates `~/Agentic`.
 - Keeps the `pictl-data` volume; Pi auth, settings, and sessions are not
   deleted.
 
@@ -332,7 +332,7 @@ Without `--migrate`, the script upgrades `pictl` and prints a warning when it
 finds legacy values, but leaves `config.env` untouched.
 
 The old workspace is not moved automatically. If `~/pi-workspace` contains
-files, move them to `~/Agentic/PWU` yourself. Old TUI sessions remain under the
+files, move them to `~/Agentic` yourself. Old TUI sessions remain under the
 `--workspace--` session folder; new TUI sessions are grouped by the real
 project path.
 
@@ -419,7 +419,7 @@ The script and image contain no personal state. On a new machine:
 | Configuration | `~/.config/pictl/config.env` | Copy or run `pictl init` again |
 | Secrets | `~/.config/pictl/container.env` | Copy carefully, or recreate |
 | Pi/container data | Podman volume `pictl-data` | `pictl backup` / `restore`, or start fresh |
-| Workspace | `~/Agentic/PWU` | Normal file copy/backup |
+| Workspace | `~/Agentic` | Normal file copy/backup |
 
 Each rootless Podman user has their own image store, so every user who runs
 `pictl` pulls their own copy of the image.
@@ -429,7 +429,7 @@ Each rootless Podman user has their own image store, so every user who runs
 | What | Default | Where it lives |
 |---|---|---|
 | Pi general workspace | `~/Agentic` | Host directory; used by `pictl` with no args, and by host Pi after `cd ~/Agentic` |
-| pi-web-ui workspace | `~/Agentic/PWU` | Host bind mount at the same absolute path |
+| pi-web-ui workspace | `~/Agentic` | Host bind mount at the same absolute path |
 | TUI workspace | `pictl`: `PI_TUI_WORKSPACE` (`~/Agentic`); `pictl tui`: current/`DIR` | Same absolute path inside the container |
 | Pi agent dir (config + sessions) | Podman volume `pictl-data` | `/data/pi-agent` (`PI_CODING_AGENT_DIR`) |
 | pi-web-ui state | `pictl-data` | `/data/pi-web` |
@@ -479,7 +479,7 @@ PI_SELINUX_MODE=Z ./bin/pictl start   # private label for one container
 Named volumes do not need relabeling. If a bind mount still fails, inspect:
 
 ```bash
-ls -ldZ ~/Agentic/PWU
+ls -ldZ ~/Agentic
 podman logs pi-web-ui
 ```
 
