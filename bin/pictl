@@ -7,7 +7,7 @@ SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 SCRIPT_DIR="$(cd -- "$(dirname -- "$SCRIPT_PATH")" && pwd)"
 REPO_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 PROGRAM="${0##*/}"
-VERSION="0.2.0"
+VERSION="0.3.0"
 
 CONFIG_DIR="${PICTL_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/pictl}"
 CONFIG_FILE="${PICTL_CONFIG:-$CONFIG_DIR/config.env}"
@@ -481,6 +481,10 @@ cmd_init() {
 cmd_link() {
   local bindir="$HOME/.local/bin"
   mkdir -p "$bindir"
+  if [ "$SCRIPT_PATH" = "$bindir/pictl" ]; then
+    say "pictl is already at $bindir/pictl"
+    return 0
+  fi
   if [ -e "$bindir/pictl" ] && [ ! -L "$bindir/pictl" ]; then
     die "refusing to overwrite existing $bindir/pictl (remove it first)"
   fi
@@ -512,6 +516,8 @@ cmd_config() {
 
 cmd_build() {
   require_podman
+  [ -f "$REPO_DIR/Dockerfile" ] \
+    || die "Dockerfile not found next to this script; run 'pictl build' from the repository"
   local tag="$PI_IMAGE"
   local no_cache=0
   local platform=""
@@ -871,6 +877,37 @@ cmd_restore() {
   info "Restored $file"
 }
 
+service_unit_template() {
+  local template_file="$REPO_DIR/systemd/pictl.service.in"
+  if [ -f "$template_file" ]; then
+    cat "$template_file"
+    return 0
+  fi
+  # Fallback for a single-file `pictl` install (for example ~/.local/bin).
+  cat <<'EOF'
+[Unit]
+Description=Pictl - Pi Web UI (rootless Podman container)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=simple
+Environment=HOME=%h
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart="@PICTL@" run
+Restart=on-failure
+RestartSec=10
+TimeoutStartSec=600
+TimeoutStopSec=45
+KillMode=mixed
+
+[Install]
+WantedBy=default.target
+EOF
+}
+
 service_install() {
   local unit
   local template
@@ -879,7 +916,7 @@ service_install() {
   require_systemd_user
 
   mkdir -p "$SYSTEMD_USER_DIR"
-  template="$(<"$REPO_DIR/systemd/pictl.service.in")"
+  template="$(service_unit_template)"
   template="${template//@PICTL@/$SCRIPT_PATH}"
   printf '%s\n' "$template" > "$unit"
 
@@ -894,7 +931,7 @@ service_install() {
   info "Installed and started $SERVICE_NAME"
   say "Status: systemctl --user status $SERVICE_NAME"
   say "Logs:   journalctl --user -u $SERVICE_NAME -f"
-  say "Optional: loginctl enable-linger $USER  # start without an interactive login"
+  say "Optional: loginctl enable-linger ${USER:-$(id -un)}  # start without an interactive login"
   wait_for_web || warn "the service started but the web UI is not ready yet; check the logs"
 }
 

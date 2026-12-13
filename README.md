@@ -190,6 +190,94 @@ directly. It starts at login and stops at logout unless lingering is enabled:
 loginctl enable-linger "$USER"
 ```
 
+## Porting `pictl` to another machine
+
+`pictl` is a single Bash script. For an image pulled from ACR you do **not** need
+the Dockerfile, `bootstrap.sh`, the entrypoint, or the systemd template.
+
+### Minimum runtime requirements
+
+- Linux or WSL2
+- Bash
+- Podman >= 4.3
+- `curl` (used for readiness checks)
+- `tar` only for `pictl backup` / `restore`
+- `systemctl --user` only for `pictl service ...`
+
+### What to copy
+
+| Goal | Files |
+|---|---|
+| Run the ACR image, TUI, and service | `bin/pictl` only |
+| Build the image locally | the whole repository (`Dockerfile`, `docker/entrypoint.sh`, `bin/pictl`) |
+| Set up Podman on a new Linux/WSL host | `bootstrap.sh` |
+| Read examples/docs | `examples/`, `docs/` (optional) |
+
+A single-file install:
+
+```bash
+install -m 0755 bin/pictl ~/.local/bin/pictl
+pictl init
+```
+
+`pictl service install` has a built-in systemd unit fallback, so it works even
+when only the script was copied. `pictl build` checks for a Dockerfile next to
+the script and fails with a clear message; use the repository for local builds.
+
+### Connect the launcher to an ACR image
+
+The launcher and the image are connected only by the image reference in
+`PI_IMAGE`. Pulling the image manually does not register it with `pictl`; you
+set the same reference in the config:
+
+```bash
+podman login registry.cn-hangzhou.aliyuncs.com
+podman pull registry.cn-hangzhou.aliyuncs.com/your-namespace/pi-agent:latest
+
+pictl init
+# edit ~/.config/pictl/config.env:
+# PI_IMAGE=registry.cn-hangzhou.aliyuncs.com/your-namespace/pi-agent:latest
+
+pictl start
+pictl status
+```
+
+Or override for one command:
+
+```bash
+PI_IMAGE=registry.cn-hangzhou.aliyuncs.com/your-namespace/pi-agent:latest pictl start
+```
+
+`pictl start` checks `podman image exists "$PI_IMAGE"` and pulls it if missing.
+The manual `podman pull` is therefore optional, but useful before
+`pictl service install` because the systemd unit may start without an
+interactive login. The reference in `PI_IMAGE` must match what you pulled
+exactly, including the tag (or digest).
+
+For a private ACR registry, use a persistent auth file if the service must pull
+at login:
+
+```bash
+podman login --authfile ~/.config/containers/auth.json registry.cn-hangzhou.aliyuncs.com
+```
+
+If the image is already present locally, `pictl start` does not need registry
+credentials. `pictl update` does.
+
+### State is separate from the launcher
+
+The script and image contain no personal state. On a new machine:
+
+| State | Location | How to move it |
+|---|---|---|
+| Configuration | `~/.config/pictl/config.env` | Copy or run `pictl init` again |
+| Secrets | `~/.config/pictl/container.env` | Copy carefully, or recreate |
+| Pi/container data | Podman volume `pictl-data` | `pictl backup` / `restore`, or start fresh |
+| Workspace | `~/pi-workspace` | Normal file copy/backup |
+
+Each rootless Podman user has their own image store, so every user who runs
+`pictl` pulls their own copy of the image.
+
 ## Storage and mounts
 
 | What | Default | Where it lives |
