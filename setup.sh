@@ -1,0 +1,447 @@
+#!/bin/sh
+# setup.sh - install pictl and connect it to a Pi agent image.
+#
+# Run from a clone:
+#   ./setup.sh --image registry.cn-hangzhou.aliyuncs.com/<ns>/pi-agent:latest
+#
+# Or through a pipe:
+#   curl -fsSL https://raw.githubusercontent.com/lulin/pi-agent-builder/main/setup.sh \
+#     | sh -s -- --image registry.cn-hangzhou.aliyuncs.com/<ns>/pi-agent:latest
+set -eu
+
+HOME="${HOME:-}"
+PROGRAM="setup.sh"
+PICTL_REPO="${PICTL_REPO:-lulin/pi-agent-builder}"
+PICTL_REF="${PICTL_REF:-main}"
+PICTL_URL="${PICTL_URL:-}"
+BIN_DIR="${PICTL_BIN_DIR:-$HOME/.local/bin}"
+CONFIG_DIR="${PICTL_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/pictl}"
+CONFIG_FILE="${PICTL_CONFIG:-$CONFIG_DIR/config.env}"
+
+OPT_IMAGE=""
+OPT_SOURCE_IMAGE=""
+OPT_PULL=0
+OPT_BUILD=0
+OPT_NO_PULL=0
+OPT_SERVICE=0
+OPT_YES=0
+
+say() { printf '%s\n' "$*" >&2; }
+die() { say "$PROGRAM: $*"; exit 1; }
+
+usage() {
+  cat <<'USAGE'
+setup.sh - install pictl and connect it to a Pi agent image
+
+Usage:
+  ./setup.sh [options]
+  curl -fsSL <url>/setup.sh | sh -s -- [options]
+
+Options:
+  --image REF           Image reference pictl should use; written to config
+  --source-image REF    Pull/tag REF as the expected image (tag mismatch)
+  --pull                Pull the exact image if missing (non-interactive)
+  --build               Build the image locally if missing (requires repo)
+  --no-pull             Never pull; print instructions instead
+  --service             Install and start the systemd user unit
+  --yes, -y             Non-interactive; pull a missing image
+  --bin-dir DIR         Install directory (default ~/.local/bin)
+  --ref REF             Git ref for curl installs (default main)
+  --repo OWNER/REPO     GitHub repo for curl installs
+  --pictl-url URL       Full URL to bin/pictl
+  -h, --help            Show this help
+
+The script installs pictl to ~/.local/bin, creates ~/.config/pictl if needed,
+and checks whether PI_IMAGE exists locally. If it is missing, it offers a pull
+(ACR) or a local build (when the repository is available). If a local image has
+the same repository but a different tag, it offers to tag it to PI_IMAGE.
+USAGE
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --image)
+      [ "$#" -ge 2 ] || die "--image needs a value"
+      OPT_IMAGE="$2"
+      shift 2
+      ;;
+    --source-image)
+      [ "$#" -ge 2 ] || die "--source-image needs a value"
+      OPT_SOURCE_IMAGE="$2"
+      shift 2
+      ;;
+    --pull) OPT_PULL=1; shift ;;
+    --build) OPT_BUILD=1; shift ;;
+    --no-pull) OPT_NO_PULL=1; shift ;;
+    --service) OPT_SERVICE=1; shift ;;
+    --yes|-y) OPT_YES=1; shift ;;
+    --bin-dir)
+      [ "$#" -ge 2 ] || die "--bin-dir needs a value"
+      BIN_DIR="$2"
+      shift 2
+      ;;
+    --ref)
+      [ "$#" -ge 2 ] || die "--ref needs a value"
+      PICTL_REF="$2"
+      shift 2
+      ;;
+    --repo)
+      [ "$#" -ge 2 ] || die "--repo needs a value"
+      PICTL_REPO="$2"
+      shift 2
+      ;;
+    --pictl-url)
+      [ "$#" -ge 2 ] || die "--pictl-url needs a value"
+      PICTL_URL="$2"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      die "unknown option: $1 (try --help)"
+      ;;
+  esac
+done
+
+[ -n "${HOME:-}" ] || die "HOME is not set"
+[ "$(id -u)" -ne 0 ] || die "run as a normal user, not root (rootless Podman is required)"
+
+case "$BIN_DIR" in
+  "~") BIN_DIR="$HOME" ;;
+  "~/"*) BIN_DIR="$HOME/${BIN_DIR#\~/}" ;;
+esac
+
+if [ -z "$PICTL_URL" ]; then
+  PICTL_URL="https://raw.githubusercontent.com/${PICTL_REPO}/${PICTL_REF}/bin/pictl"
+fi
+
+command -v bash >/dev/null 2>&1 || die "bash is required to run pictl"
+
+HAS_TTY=0
+if [ -t 0 ] || ( : </dev/tty ) 2>/dev/null; then
+  HAS_TTY=1
+fi
+
+ask() {
+  prompt="$1"
+  default="$2"
+  answer=""
+  if [ -t 0 ]; then
+    printf '%s ' "$prompt" >&2
+    IFS= read -r answer || answer=""
+  elif ( : </dev/tty ) 2>/dev/null; then
+    printf '%s ' "$prompt" >/dev/tty
+    IFS= read -r answer < /dev/tty || answer=""
+  else
+    return 1
+  fi
+  [ -n "$answer" ] || answer="$default"
+  printf '%s' "$answer"
+}
+
+confirm() {
+  [ "$HAS_TTY" = 1 ] || return 1
+  answer="$(ask "$1" "$2")" || return 1
+  case "$answer" in
+    y|Y|yes|YES) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+TMP=""
+INSTALL_TMP=""
+cleanup() {
+  if [ -n "$TMP" ]; then
+    rm -f "$TMP"
+  fi
+  if [ -n "$INSTALL_TMP" ]; then
+    rm -f "$INSTALL_TMP"
+  fi
+  return 0
+}
+trap cleanup EXIT
+trap 'cleanup; exit 130' HUP INT TERM
+
+# Locate a local checkout when run as ./setup.sh. In pipe mode this normally
+# finds nothing and pictl is downloaded from PICTL_URL.
+SCRIPT_DIR=""
+case "${0##*/}" in
+  sh|dash|bash|ash|-sh) SCRIPT_DIR="" ;;
+  *)
+    case "$0" in
+      */*) SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)" || SCRIPT_DIR="" ;;
+      *) SCRIPT_DIR="$(pwd)" ;;
+    esac
+    ;;
+esac
+
+LOCAL_PICTL=""
+LOCAL_REPO=""
+if [ -n "$SCRIPT_DIR" ] && [ -f "$SCRIPT_DIR/bin/pictl" ]; then
+  LOCAL_PICTL="$SCRIPT_DIR/bin/pictl"
+  if [ -f "$SCRIPT_DIR/Dockerfile" ] && [ -f "$SCRIPT_DIR/docker/entrypoint.sh" ]; then
+    LOCAL_REPO="$SCRIPT_DIR"
+  fi
+fi
+
+say "Installing pictl ..."
+mkdir -p "$BIN_DIR"
+
+if [ -n "$LOCAL_PICTL" ]; then
+  SRC="$LOCAL_PICTL"
+else
+  command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 \
+    || die "curl or wget is required to download pictl"
+  TMP="$(mktemp "${TMPDIR:-/tmp}/pictl.XXXXXX")" || die "mktemp failed"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL "$PICTL_URL" -o "$TMP" || die "failed to download $PICTL_URL"
+  else
+    wget -qO "$TMP" "$PICTL_URL" || die "failed to download $PICTL_URL"
+  fi
+  SRC="$TMP"
+fi
+
+bash -n "$SRC" || die "pictl is not valid Bash: $SRC"
+
+INSTALL_TMP="$(mktemp "$BIN_DIR/.pictl.XXXXXX")" || die "mktemp failed in $BIN_DIR"
+cp "$SRC" "$INSTALL_TMP" || die "failed to copy pictl"
+chmod 0755 "$INSTALL_TMP"
+mv -f "$INSTALL_TMP" "$BIN_DIR/pictl" || die "failed to install $BIN_DIR/pictl"
+INSTALL_TMP=""
+
+case ":$PATH:" in
+  *":$BIN_DIR:"*) ;;
+  *) export PATH="$BIN_DIR:$PATH" ;;
+esac
+
+add_path_block() {
+  rc="$1"
+  [ -f "$rc" ] || : > "$rc"
+  grep -Fq "# >>> pictl setup >>>" "$rc" && return 0
+  {
+    printf '\n# >>> pictl setup >>>\n'
+    printf 'case ":$PATH:" in *":%s:"*) ;; *) export PATH="%s:$PATH" ;; esac\n' "$BIN_DIR" "$BIN_DIR"
+    printf '# <<< pictl setup <<<\n'
+  } >> "$rc"
+}
+
+add_path_block "$HOME/.profile"
+add_path_block "$HOME/.bashrc"
+if [ -f "$HOME/.zshrc" ] || command -v zsh >/dev/null 2>&1; then
+  add_path_block "$HOME/.zshrc"
+fi
+
+say "pictl installed at $BIN_DIR/pictl"
+
+"$BIN_DIR/pictl" init
+
+read_config_value() {
+  key="$1"
+  [ -f "$CONFIG_FILE" ] || return 0
+  ( . "$CONFIG_FILE" >/dev/null 2>&1 || true; eval "printf '%s' \"\${$key:-}\"" )
+}
+
+IMAGE="$OPT_IMAGE"
+[ -n "$IMAGE" ] || IMAGE="${PI_IMAGE:-}"
+current_image="$(read_config_value PI_IMAGE)"
+[ -n "$IMAGE" ] || IMAGE="$current_image"
+[ -n "$IMAGE" ] || IMAGE="localhost/pi-agent:latest"
+
+case "$IMAGE" in
+  *[!A-Za-z0-9._/:@-]*) die "invalid image reference: $IMAGE" ;;
+esac
+
+update_config_image() {
+  image="$1"
+  tmp="$(mktemp "${TMPDIR:-/tmp}/pictl-config.XXXXXX")" || die "mktemp failed"
+  awk -v img="$image" '
+    BEGIN { done = 0 }
+    /^[[:space:]]*(export[[:space:]]+)?PI_IMAGE=/ {
+      if (!done) {
+        print "PI_IMAGE=" img
+        done = 1
+      }
+      next
+    }
+    { print }
+    END {
+      if (!done) {
+        print "PI_IMAGE=" img
+      }
+    }
+  ' "$CONFIG_FILE" > "$tmp" || die "failed to update $CONFIG_FILE"
+  mv -f "$tmp" "$CONFIG_FILE" || die "failed to replace $CONFIG_FILE"
+  chmod 600 "$CONFIG_FILE" 2>/dev/null || true
+}
+
+if [ "$IMAGE" != "$current_image" ]; then
+  update_config_image "$IMAGE"
+  say "Configured PI_IMAGE=$IMAGE"
+fi
+
+say "Expected image: $IMAGE"
+
+if ! command -v podman >/dev/null 2>&1; then
+  say "podman not found; pictl is installed but cannot run containers yet."
+  say "Install Podman (or run ./bootstrap.sh --with-podman), then rerun setup.sh."
+  exit 1
+fi
+
+if ! podman info >/dev/null 2>&1; then
+  say "podman is installed but not usable for this user. Check 'podman info'."
+  exit 1
+fi
+
+image_exists() {
+  podman image exists "$1" >/dev/null 2>&1
+}
+
+image_repo() {
+  case "$1" in
+    *@*) return 0 ;;
+  esac
+  last="${1##*/}"
+  case "$last" in
+    *:*) printf '%s' "${1%:*}" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+local_candidates() {
+  repo="$(image_repo "$IMAGE")"
+  [ -n "$repo" ] || return 0
+  podman images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null \
+    | grep -F "${repo}:" \
+    | grep -v -x -F "${IMAGE}" \
+    | grep -v '<none>' \
+    | sort -u || true
+}
+
+if image_exists "$IMAGE"; then
+  say "Image is already present: $IMAGE"
+else
+  say "Image is missing locally: $IMAGE"
+
+  # First offer to tag a local image that already has a different tag.
+  if [ -z "$OPT_SOURCE_IMAGE" ]; then
+    candidates="$(local_candidates)"
+    if [ -n "$candidates" ]; then
+      say "Found local image(s) for the same repository:"
+      printf '%s\n' "$candidates" | sed 's/^/  /' >&2
+      if [ "$HAS_TTY" = 1 ]; then
+        source_image="$(ask "Tag which one as $IMAGE? [Enter for first, n to skip]" "$(printf '%s\n' "$candidates" | head -n1)")"
+        case "$source_image" in
+          n|N) source_image="" ;;
+        esac
+        if [ -n "$source_image" ]; then
+          if image_exists "$source_image"; then
+            podman tag "$source_image" "$IMAGE" || die "failed to tag $source_image as $IMAGE"
+            say "Tagged $source_image as $IMAGE"
+          else
+            say "No such local image: $source_image"
+          fi
+        fi
+      else
+        say "Rerun with --source-image <ref> to tag one of them."
+      fi
+    fi
+  fi
+
+  if [ -n "$OPT_SOURCE_IMAGE" ] && ! image_exists "$IMAGE"; then
+    if ! image_exists "$OPT_SOURCE_IMAGE"; then
+      case "$OPT_SOURCE_IMAGE" in
+        localhost/*) die "source image $OPT_SOURCE_IMAGE is not local" ;;
+      esac
+      if [ "$OPT_NO_PULL" = 1 ]; then
+        die "source image $OPT_SOURCE_IMAGE is missing; pull it or remove --no-pull"
+      fi
+      if [ "$OPT_PULL" = 1 ] || [ "$OPT_YES" = 1 ] \
+         || confirm "Pull $OPT_SOURCE_IMAGE now?" y; then
+        podman pull "$OPT_SOURCE_IMAGE" || die "podman pull failed: $OPT_SOURCE_IMAGE"
+      else
+        die "source image $OPT_SOURCE_IMAGE is missing; pull it or use --pull"
+      fi
+    fi
+    podman tag "$OPT_SOURCE_IMAGE" "$IMAGE" || die "failed to tag $OPT_SOURCE_IMAGE as $IMAGE"
+    say "Tagged $OPT_SOURCE_IMAGE as $IMAGE"
+  fi
+
+  can_build=0
+  if [ -n "$LOCAL_REPO" ]; then
+    can_build=1
+  fi
+
+  if ! image_exists "$IMAGE"; then
+    if [ "$OPT_BUILD" = 1 ]; then
+      [ "$can_build" = 1 ] || die "--build requires a repository checkout with Dockerfile and docker/entrypoint.sh"
+      PI_IMAGE="$IMAGE" "$LOCAL_REPO/bin/pictl" build || die "local build failed"
+    elif [ "$OPT_NO_PULL" = 1 ]; then
+      say "Image is missing and --no-pull was requested."
+      say "Pull it with: podman pull $IMAGE"
+      if [ "$can_build" = 1 ]; then
+        say "Or build it with: PI_IMAGE=$IMAGE $LOCAL_REPO/bin/pictl build"
+      fi
+      exit 1
+    elif [ "$OPT_PULL" = 1 ] || [ "$OPT_YES" = 1 ]; then
+      case "$IMAGE" in
+        localhost/*)
+          if [ "$can_build" = 1 ]; then
+            PI_IMAGE="$IMAGE" "$LOCAL_REPO/bin/pictl" build || die "local build failed"
+          else
+            die "cannot pull localhost image; use a repository checkout and --build"
+          fi
+          ;;
+        *)
+          podman pull "$IMAGE" || die "podman pull failed: $IMAGE"
+          ;;
+      esac
+    elif [ "$HAS_TTY" = 1 ]; then
+      case "$IMAGE" in
+        localhost/*)
+          if [ "$can_build" = 1 ]; then
+            if confirm "Build $IMAGE from this checkout now?" y; then
+              PI_IMAGE="$IMAGE" "$LOCAL_REPO/bin/pictl" build || die "local build failed"
+            fi
+          else
+            say "localhost image is missing; run this script from the repository and use --build."
+          fi
+          ;;
+        *)
+          if confirm "Pull $IMAGE now?" y; then
+            podman pull "$IMAGE" || die "podman pull failed: $IMAGE"
+          elif [ "$can_build" = 1 ] && confirm "Build it locally instead?" n; then
+            PI_IMAGE="$IMAGE" "$LOCAL_REPO/bin/pictl" build || die "local build failed"
+          fi
+          ;;
+      esac
+    else
+      say "Image is missing and no interactive terminal is available."
+      say "Pull it with: podman pull $IMAGE"
+      if [ "$can_build" = 1 ]; then
+        say "Or build it with: PI_IMAGE=$IMAGE $LOCAL_REPO/bin/pictl build"
+      fi
+      exit 1
+    fi
+  fi
+fi
+
+image_exists "$IMAGE" || die "image is still missing: $IMAGE"
+say "Image is ready: $IMAGE"
+
+if [ "$OPT_SERVICE" = 1 ]; then
+  "$BIN_DIR/pictl" service install
+else
+  say ""
+  say "Next steps:"
+  say "  $BIN_DIR/pictl start"
+  say "  $BIN_DIR/pictl status"
+  say "  $BIN_DIR/pictl service install   # optional: start at login"
+fi
+
+say ""
+say "Launcher: $BIN_DIR/pictl"
+say "Config:   $CONFIG_FILE"
+say "Image:    $IMAGE"
+say "If this is a new shell, open a new terminal or source your shell profile to pick up PATH."

@@ -145,15 +145,19 @@ Log in with the ACR credentials from the console:
 podman login registry.cn-hangzhou.aliyuncs.com
 ```
 
-Set the image in `~/.config/pictl/config.env`:
+The easiest path is the setup script, which installs `pictl` and checks/pulls
+the image:
+
+```bash
+./setup.sh --image registry.cn-hangzhou.aliyuncs.com/your-namespace/pi-agent:latest
+```
+
+Manual equivalent: set the image in `~/.config/pictl/config.env`, then pull and
+start:
 
 ```bash
 PI_IMAGE=registry.cn-hangzhou.aliyuncs.com/your-namespace/pi-agent:latest
-```
 
-Then:
-
-```bash
 ./bin/pictl pull
 ./bin/pictl start
 ./bin/pictl status

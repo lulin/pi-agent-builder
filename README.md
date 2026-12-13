@@ -55,22 +55,55 @@ Push this repository to GitHub. In ACR, create a repository such as
 See [docs/acr.md](docs/acr.md) for the full ACR walkthrough, build args, and
 base-image mirroring.
 
-Then on the Linux PC:
+Then on the Linux PC, clone the repository and run the setup script:
 
 ```bash
+git clone https://github.com/lulin/pi-agent-builder.git
+cd pi-agent-builder
+
 podman login registry.cn-hangzhou.aliyuncs.com
+./setup.sh --image registry.cn-hangzhou.aliyuncs.com/your-namespace/pi-agent:latest
+```
+
+`setup.sh` installs `pictl` into `~/.local/bin`, creates
+`~/.config/pictl/`, checks the image, and offers to pull it, build it locally,
+or tag a locally pulled image with the expected tag. Add `--service` to install
+the systemd user unit immediately.
+
+Useful flags:
+
+```text
+--image REF           expected image; written to config
+--source-image REF    pull/tag REF as the expected image
+--pull                pull the exact image if missing
+--build               build locally if missing (requires repo)
+--no-pull             print instructions instead of pulling
+--service             install and start the systemd user unit
+--yes                 non-interactive pull
+```
+
+Or install without cloning:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/lulin/pi-agent-builder/main/setup.sh \
+  | sh -s -- --image registry.cn-hangzhou.aliyuncs.com/your-namespace/pi-agent:latest
+```
+
+For the `develop` branch, use the matching ref on the `sh` side of the pipe:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/lulin/pi-agent-builder/develop/setup.sh \
+  | PICTL_REF=develop sh -s -- --image registry.cn-hangzhou.aliyuncs.com/your-namespace/pi-agent:latest
+```
+
+For a private GitHub repository, use the clone path instead; a plain
+`raw.githubusercontent.com` download has no GitHub credentials.
+
+Manual equivalent:
+
+```bash
 ./bin/pictl init
-```
-
-Edit `~/.config/pictl/config.env`:
-
-```bash
-PI_IMAGE=registry.cn-hangzhou.aliyuncs.com/your-namespace/pi-agent:latest
-```
-
-Then:
-
-```bash
+# edit ~/.config/pictl/config.env: PI_IMAGE=...
 ./bin/pictl pull
 ./bin/pictl start
 ./bin/pictl open          # http://127.0.0.1:8787
@@ -80,6 +113,14 @@ Then:
 `pictl service install` creates the systemd **user** unit `pictl.service` and
 starts it at every desktop login. The container data lives in the Podman volume
 `pictl-data`; the workspace defaults to `~/pi-workspace`.
+
+If Podman is not installed yet:
+
+```bash
+./bootstrap.sh --with-podman
+```
+
+The setup script needs Podman; it does not install it for you.
 
 ### 2. Or build locally first
 
@@ -208,7 +249,8 @@ the Dockerfile, `bootstrap.sh`, the entrypoint, or the systemd template.
 
 | Goal | Files |
 |---|---|
-| Run the ACR image, TUI, and service | `bin/pictl` only |
+| Automated setup from a clone | `setup.sh` + `bin/pictl` (or the whole repository) |
+| Run an already-installed ACR image, TUI, and service | `bin/pictl` only |
 | Build the image locally | the whole repository (`Dockerfile`, `docker/entrypoint.sh`, `bin/pictl`) |
 | Set up Podman on a new Linux/WSL host | `bootstrap.sh` |
 | Read examples/docs | `examples/`, `docs/` (optional) |
@@ -438,6 +480,7 @@ the upstream apt/npm/PyPI registries. They only configure the running container.
 pi-agent-builder/
 ├── Dockerfile                # base layer: Pi + Python + uv + pi-web-ui
 ├── docker/entrypoint.sh      # default entry point: pi-web-ui
+├── setup.sh                  # install pictl and connect it to an image
 ├── bin/pictl                 # container and service launcher
 ├── bootstrap.sh              # Linux host / WSL setup
 ├── systemd/pictl.service.in  # user unit installed by `pictl service install`
