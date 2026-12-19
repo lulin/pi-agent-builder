@@ -306,6 +306,16 @@ logout unless lingering is enabled:
 loginctl enable-linger "$USER"
 ```
 
+A user unit's `After=network-online.target` does not wait for Wi-Fi association,
+so the unit runs `pictl wait-dns` first. It waits (at most `PI_START_DNS_WAIT`
+seconds, default 60) for the model endpoint hostname to resolve, which prevents
+the Web UI from starting into a window where every fresh model call fails with
+`getaddrinfo EAI_AGAIN`. Hostnames are read from the agent's
+`models-store.json`; set `PI_START_DNS_CHECK` to a comma-separated list to
+override. The gate never blocks startup: after the timeout the unit starts
+anyway, so an offline laptop still gets its UI. Existing installs pick it up by
+re-running `pictl service install`.
+
 ## Upgrading an existing install
 
 Container mode:

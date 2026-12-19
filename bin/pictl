@@ -433,6 +433,7 @@ Background service (systemd user unit, starts at login):
   service uninstall    Disable and remove the unit (data is kept)
   service status       Show the unit status
   service logs         Follow the unit's journal
+  wait-dns             Wait for the model endpoint to resolve (unit hook)
 
 Examples:
   pictl init
@@ -1310,6 +1311,76 @@ cmd_restore() {
   info "Restored $file"
 }
 
+agent_store_path() {
+  local dir
+  if is_native_mode; then
+    printf '%s/models-store.json' "$PI_NATIVE_AGENT_DIR"
+    return 0
+  fi
+  if [ -n "${PI_DATA_DIR:-}" ]; then
+    dir="$(normalize_path "$PI_DATA_DIR")"
+  else
+    command -v "$PODMAN" >/dev/null 2>&1 || return 1
+    "$PODMAN" volume exists "$PI_DATA_VOLUME" >/dev/null 2>&1 || return 1
+    dir="$("$PODMAN" volume inspect --format '{{.Mountpoint}}' "$PI_DATA_VOLUME" 2>/dev/null)" || return 1
+    [ -n "$dir" ] || return 1
+  fi
+  printf '%s/pi-agent/models-store.json' "$dir"
+}
+
+# Model endpoint hostnames the agent will talk to. PI_START_DNS_CHECK wins;
+# otherwise read the baseUrl of every model in the agent's models store, so the
+# readiness gate follows the user's provider instead of a hardcoded host.
+dns_check_hosts() {
+  local store
+  if [ -n "${PI_START_DNS_CHECK:-}" ]; then
+    printf '%s\n' ${PI_START_DNS_CHECK//,/ }
+    return 0
+  fi
+  store="$(agent_store_path)" || return 0
+  [ -f "$store" ] || return 0
+  grep -o '"baseUrl"[[:space:]]*:[[:space:]]*"[^"]*"' "$store" |
+    sed -e 's/^[^:]*:[[:space:]]*"//' -e 's/"$//' |
+    sed -e 's#^[A-Za-z][A-Za-z0-9+.-]*://##' -e 's#^[^/@]*@##' -e 's#[/?#].*$##' -e 's#:.*$##' |
+    sort -u || true
+}
+
+# A user unit's After=network-online.target does not wait for Wi-Fi association,
+# so the agent used to start before DNS worked and every fresh model call failed
+# with getaddrinfo EAI_AGAIN while an already-connected TUI kept working. Wait
+# for the provider hostname, but never block startup: an offline laptop must
+# still start the web UI.
+cmd_wait_dns() {
+  local limit="${PI_START_DNS_WAIT:-60}"
+  local waited=0 host
+  local -a hosts=()
+  case "$limit" in
+    ''|*[!0-9]*) die "PI_START_DNS_WAIT must be a number (got '$limit')" ;;
+  esac
+  if ! command -v getent >/dev/null 2>&1; then
+    warn "wait-dns: getent not found; skipping the DNS readiness gate"
+    return 0
+  fi
+  mapfile -t hosts < <(dns_check_hosts)
+  if [ "${#hosts[@]}" -eq 0 ]; then
+    info "wait-dns: no model endpoint found; skipping the DNS readiness gate"
+    return 0
+  fi
+  while :; do
+    for host in "${hosts[@]}"; do
+      if getent hosts "$host" >/dev/null 2>&1; then
+        say "DNS ready: $host (waited ${waited}s)"
+        return 0
+      fi
+    done
+    [ "$waited" -lt "$limit" ] || break
+    sleep 2
+    waited=$((waited + 2))
+  done
+  warn "wait-dns: none of [${hosts[*]}] resolved within ${limit}s; starting anyway"
+  return 0
+}
+
 service_unit_template() {
   local template_file
   if is_native_mode; then
@@ -1331,6 +1402,7 @@ Type=simple
 Environment=HOME=%h
 Environment=PICTL_MODE=native
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStartPre="@PICTL@" wait-dns
 ExecStart="@PICTL@" run
 Restart=on-failure
 RestartSec=10
@@ -1361,6 +1433,7 @@ StartLimitBurst=3
 Type=simple
 Environment=HOME=%h
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStartPre="@PICTL@" wait-dns
 ExecStart="@PICTL@" run
 Restart=on-failure
 RestartSec=10
@@ -1475,6 +1548,7 @@ main() {
     open) cmd_open ;;
     backup) cmd_backup "$@" ;;
     restore) cmd_restore "$@" ;;
+    wait-dns) cmd_wait_dns ;;
     service) cmd_service "$@" ;;
     version|--version|-v) printf '%s %s\n' "$PROGRAM" "$VERSION" ;;
     help|--help|-h) cmd_help ;;

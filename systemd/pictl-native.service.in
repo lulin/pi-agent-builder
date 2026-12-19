@@ -10,6 +10,7 @@ Type=simple
 Environment=HOME=%h
 Environment=PICTL_MODE=native
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStartPre="@PICTL@" wait-dns
 ExecStart="@PICTL@" run
 Restart=on-failure
 RestartSec=10
